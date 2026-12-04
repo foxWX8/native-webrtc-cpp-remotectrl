@@ -31,6 +31,7 @@ struct SessionCallbacks
     std::function<void(const nlohmann::json &stats)> onStatsUpdated;
     std::function<void(const nlohmann::json &transferEvent)> onFileProgress;
     std::function<void(const nlohmann::json &chatEntry)> onChatMessage;
+    std::function<void(const std::string &reason)> onRemoteBye;
 };
 
 class ControllerSession final
@@ -67,6 +68,7 @@ public:
     bool requestQuality(const std::string &preset);
     bool sendChat(const std::string &text);
     bool sendFile(const std::string &localPathUtf8, std::string &errorOut);
+    bool sendBye(const std::string &reason);
 
     const std::string &sessionId() const noexcept { return sessionId_; }
     const std::string &remotePeerId() const noexcept { return remotePeerId_; }

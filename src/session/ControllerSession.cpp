@@ -39,6 +39,7 @@ ControllerSession::ControllerSession(
         [this](bool ctlReady, bool /*fileReady*/) {
             if (ctlReady) {
                 logger_.success("Session", "控制通道已就绪", remotePeerId_);
+                router_.sendReliable("video.request_frame", nlohmann::json::object());
             }
             if (callbacks_.onStateUpdated) {
                 callbacks_.onStateUpdated();
@@ -265,6 +266,12 @@ bool ControllerSession::sendFile(
     return fileChannel_.startSendFile(localPathUtf8, errorOut);
 }
 
+bool ControllerSession::sendBye(const std::string &reason)
+{
+    if (!router_.controlReady()) return false;
+    return router_.sendReliable("session.bye", {{"reason", reason}});
+}
+
 nlohmann::json ControllerSession::statsJson() const
 {
     return {
@@ -284,6 +291,14 @@ nlohmann::json ControllerSession::statsJson() const
 void ControllerSession::onJsonMessage(
     const std::string &type, const nlohmann::json &payload)
 {
+    if (type == "session.bye") {
+        const std::string reason = payload.value("reason", std::string("对方已结束远程会话"));
+        if (callbacks_.onRemoteBye) {
+            callbacks_.onRemoteBye(reason);
+        }
+        return;
+    }
+
     if (type == "control.ready") {
         remoteDisplayRevision_ = payload.value("displayRevision", 0U);
         if (payload.contains("permissions")) {
@@ -293,6 +308,9 @@ void ControllerSession::onJsonMessage(
         remoteQualityPreset_ = payload.value("qualityPreset", remoteQualityPreset_);
         remoteDisplayCount_ = payload.value("displayCount", 1);
         remoteSelectedDisplay_ = payload.value("selectedDisplay", 0);
+        if (videoSink_.frameWidth() <= 0) {
+            router_.sendReliable("video.request_frame", nlohmann::json::object());
+        }
         if (callbacks_.onStateUpdated) {
             callbacks_.onStateUpdated();
         }

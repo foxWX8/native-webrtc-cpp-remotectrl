@@ -109,8 +109,11 @@ public:
 
         void enqueueJson(const nlohmann::json &msg)
         {
-            enqueueShared(std::make_shared<const std::string>(msg.dump()),
-                          std::make_shared<const std::string>(msg.dump() + "\n"));
+            const std::string serialized =
+                msg.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+            auto wsBuf = std::make_shared<const std::string>(serialized);
+            auto tcpBuf = std::make_shared<const std::string>(serialized + "\n");
+            enqueueShared(std::move(wsBuf), std::move(tcpBuf));
         }
 
         void enqueueShared(
@@ -250,7 +253,7 @@ public:
                     {"registeredUsers", server_->registeredUsers_.load(std::memory_order_relaxed)}
                 };
                 res->set(http::field::content_type, "application/json; charset=utf-8");
-                res->body() = health.dump();
+                res->body() = health.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
             } else {
                 res->set(http::field::content_type, "text/html; charset=utf-8");
                 res->set(http::field::cache_control, "no-store");
@@ -286,6 +289,11 @@ public:
                 }));
 
             auto self = shared_from_this();
+            ws_->control_callback(
+                [self](websocket::frame_type, beast::string_view) {
+                    self->touchActivity();
+                });
+
             auto req = std::exchange(httpReq_, nullptr);
             ws_->async_accept(
                 *req,
@@ -1419,7 +1427,8 @@ public:
             {"type", "presence_batch"},
             {"changes", nlohmann::json::array({change})}
         };
-        const auto wsBuf = std::make_shared<const std::string>(msg.dump());
+        const auto wsBuf = std::make_shared<const std::string>(
+            msg.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
         const auto tcpBuf = std::make_shared<const std::string>(*wsBuf + "\n");
 
         std::vector<std::shared_ptr<Session>> recipients;

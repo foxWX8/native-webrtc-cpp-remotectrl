@@ -176,7 +176,7 @@ bool SessionManager::connectToPeer(const std::string &rawPeerId, std::string &er
         stateMachine_.apply(SessionEvent::SendInvite, "正在连接 " + peerId);
         stateMachine_.apply(SessionEvent::InviteAccepted, "正在协商媒体通道 (兼容 v1)");
         remote::signaling::SessionPermissions perms;
-        if (!startControllerSession({}, peerId, perms)) {
+        if (!startControllerSession({}, peerId, perms, settings_.iceConfig())) {
             errorOut = "创建主控会话失败";
             disconnectSession(errorOut, false);
             return false;
@@ -218,7 +218,14 @@ void SessionManager::disconnectSession(const std::string &reason, bool notifyPee
     inviteTimer_ = 0;
     loop_.cancelTimer(reconnectTimer_);
     reconnectTimer_ = 0;
+    loop_.cancelTimer(peerDropCheckTimer_);
+    peerDropCheckTimer_ = 0;
     consent_.cancelPending();
+
+    if (notifyPeer) {
+        if (controller_) controller_->sendBye(reason);
+        if (host_) host_->sendBye(reason);
+    }
 
     if (notifyPeer && !remotePeerId_.empty() && presence_.client().connected()) {
         if (legacyV1Mode_) {
@@ -429,11 +436,12 @@ void SessionManager::onSignalingMessage(const nlohmann::json &message)
             legacyV1Mode_ = true;
             stateMachine_.apply(SessionEvent::InviteAccepted, "兼容 v1 信令协商中");
             remote::signaling::SessionPermissions perms;
-            startControllerSession({}, remotePeerId_, perms);
+            startControllerSession({}, remotePeerId_, perms, settings_.iceConfig());
             return;
         }
 
-        if (code == "peer_offline" || code == "peer_busy" || code == "invite_expired") {
+        if ((code == "peer_offline" || code == "peer_busy" || code == "invite_expired")
+            && stateMachine_.state() != SessionState::Connected) {
             logger_.warn("Signaling", "连接请求未能建立", detail);
             disconnectSession(detail, false);
         }
@@ -449,6 +457,10 @@ void SessionManager::onSignalingMessage(const nlohmann::json &message)
         if (stateMachine_.state() == SessionState::Closed) {
             stateMachine_.apply(SessionEvent::Reset);
         }
+
+        // Pre-warm native WebRTC factory & DXGI display list immediately so
+        // first-time incoming connections experience zero cold-start frame delay.
+        initializeRuntime();
 
         const std::string inviteId = message.value("inviteId", std::string{});
         const std::string ctrlName = message.value("controllerName", fromId);
@@ -486,16 +498,17 @@ void SessionManager::onSignalingMessage(const nlohmann::json &message)
 
         activeSessionId_ = sid;
         remotePeerId_ = peer;
+        const auto effectiveIce = resolveEffectiveIceConfig(message);
 
         if (role_ == SessionRole::Controller
             && stateMachine_.state() == SessionState::Inviting) {
             stateMachine_.apply(SessionEvent::InviteAccepted, "对方已同意，正在建立加密媒体流");
-            startControllerSession(sid, peer, perms);
+            startControllerSession(sid, peer, perms, effectiveIce);
         } else if (role_ == SessionRole::Host) {
             if (stateMachine_.state() == SessionState::AwaitingConsent) {
                 stateMachine_.apply(SessionEvent::ConsentGranted, "已授权连接，正在建立媒体流");
             }
-            startHostSession(sid, peer, perms);
+            startHostSession(sid, peer, perms, effectiveIce);
         }
         return;
     }
@@ -516,6 +529,29 @@ void SessionManager::onSignalingMessage(const nlohmann::json &message)
     if (type == "session.end" || type == "hangup") {
         const std::string sid = message.value("sessionId", std::string{});
         if (!activeSessionId_.empty() && !sid.empty() && sid != activeSessionId_) {
+            return;
+        }
+        const std::string reason = message.value("reason", std::string{});
+        const bool p2pControlHealthy =
+            stateMachine_.state() == SessionState::Connected
+            && ((controller_ && controller_->controlReady())
+                || (host_ && host_->controlReady()));
+
+        // Do not tear down a healthy live P2P WebRTC session if only the peer's
+        // TCP signaling socket experienced a transient reset ("peer_disconnected").
+        if (reason == "peer_disconnected" && p2pControlHealthy) {
+            logger_.info("Signaling", "对端信令短时重连，保持直连媒体会话不断开", remotePeerId_);
+            loop_.cancelTimer(peerDropCheckTimer_);
+            peerDropCheckTimer_ = loop_.postDelayed(6'000, [this]() {
+                peerDropCheckTimer_ = 0;
+                const bool stillHealthy =
+                    stateMachine_.state() == SessionState::Connected
+                    && ((controller_ && controller_->controlReady())
+                        || (host_ && host_->controlReady()));
+                if (!stillHealthy && !SessionStateMachine::isTerminalOrIdle(stateMachine_.state())) {
+                    disconnectSession("远端连接已断开", false);
+                }
+            });
             return;
         }
         disconnectSession("对方已结束远程会话", false);
@@ -610,7 +646,7 @@ void SessionManager::onConsentDecision(
 
     if (legacyV1Mode_) {
         stateMachine_.apply(SessionEvent::ConsentGranted, "已授权连接");
-        if (startHostSession({}, callerId, granted)
+        if (startHostSession({}, callerId, granted, settings_.iceConfig())
             && host_ && !pendingLegacyOfferSdp_.empty()) {
             const std::string sdp = std::move(pendingLegacyOfferSdp_);
             pendingLegacyOfferSdp_.clear();
@@ -624,15 +660,50 @@ void SessionManager::onConsentDecision(
         remote::signaling::msg::makeAccept(callerId, inviteId, granted));
 }
 
+remote::rtc::IceServerConfig SessionManager::resolveEffectiveIceConfig(
+    const nlohmann::json &acceptedMessage) const
+{
+    auto cfg = settings_.iceConfig();
+    if (!acceptedMessage.contains("iceServers") || !acceptedMessage["iceServers"].is_array()) {
+        return cfg;
+    }
+
+    for (const auto &entry : acceptedMessage["iceServers"]) {
+        if (!entry.is_object()) continue;
+        std::string url;
+        if (entry.contains("urls")) {
+            if (entry["urls"].is_string()) {
+                url = entry["urls"].get<std::string>();
+            } else if (entry["urls"].is_array() && !entry["urls"].empty()
+                       && entry["urls"][0].is_string()) {
+                url = entry["urls"][0].get<std::string>();
+            }
+        }
+        if (url.empty()) continue;
+
+        if ((url.rfind("stun:", 0) == 0 || url.rfind("stuns:", 0) == 0)
+            && (cfg.stunUrl.empty() || cfg.stunUrl == "stun:stun.l.google.com:19302")) {
+            cfg.stunUrl = url;
+        } else if ((url.rfind("turn:", 0) == 0 || url.rfind("turns:", 0) == 0)
+                   && cfg.turnUrl.empty()) {
+            cfg.turnUrl = url;
+            cfg.turnUsername = entry.value("username", std::string{});
+            cfg.turnPassword = entry.value("credential", std::string{});
+        }
+    }
+    return cfg;
+}
+
 bool SessionManager::startControllerSession(
     const std::string &sessionId,
     const std::string &peerId,
-    const remote::signaling::SessionPermissions & /*permissions*/)
+    const remote::signaling::SessionPermissions & /*permissions*/,
+    const remote::rtc::IceServerConfig &iceConfig)
 {
     if (!initializeRuntime()) return false;
     controller_ = std::make_unique<ControllerSession>(
         loop_, logger_, factory_, videoSink_, audioPipeline_,
-        sessionId, peerId, settings_.iceConfig(), makeChildCallbacks());
+        sessionId, peerId, iceConfig, makeChildCallbacks());
     if (!controller_->start()) {
         controller_.reset();
         return false;
@@ -644,13 +715,14 @@ bool SessionManager::startControllerSession(
 bool SessionManager::startHostSession(
     const std::string &sessionId,
     const std::string &peerId,
-    const remote::signaling::SessionPermissions &permissions)
+    const remote::signaling::SessionPermissions &permissions,
+    const remote::rtc::IceServerConfig &iceConfig)
 {
     if (!initializeRuntime()) return false;
     if (host_) return true;
     host_ = std::make_unique<HostSession>(
         loop_, logger_, factory_, capturePipeline_, audioPipeline_,
-        sessionId, peerId, permissions, settings_.iceConfig(),
+        sessionId, peerId, permissions, iceConfig,
         makeChildCallbacks());
     if (!host_->start()) {
         host_.reset();
@@ -695,6 +767,9 @@ SessionCallbacks SessionManager::makeChildCallbacks()
     cbs.onChatMessage = [this](const nlohmann::json &entry) {
         appendChatEntry(entry);
     };
+    cbs.onRemoteBye = [this](const std::string &reason) {
+        disconnectSession(reason.empty() ? "对方已结束远程会话" : reason, false);
+    };
     return cbs;
 }
 
@@ -736,6 +811,10 @@ void SessionManager::handlePeerConnectionState(libwebrtc::RTCPeerConnectionState
         }
     } else if (state == libwebrtc::RTCPeerConnectionStateFailed) {
         disconnectSession("对等传输连接失败", true);
+    } else if (state == libwebrtc::RTCPeerConnectionStateClosed) {
+        if (!SessionStateMachine::isTerminalOrIdle(stateMachine_.state())) {
+            disconnectSession("远端连接已关闭", false);
+        }
     }
 }
 

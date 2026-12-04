@@ -88,10 +88,14 @@ private:
 
     bool startControllerSession(
         const std::string &sessionId, const std::string &peerId,
-        const remote::signaling::SessionPermissions &permissions);
+        const remote::signaling::SessionPermissions &permissions,
+        const remote::rtc::IceServerConfig &iceConfig);
     bool startHostSession(
         const std::string &sessionId, const std::string &peerId,
-        const remote::signaling::SessionPermissions &permissions);
+        const remote::signaling::SessionPermissions &permissions,
+        const remote::rtc::IceServerConfig &iceConfig);
+    remote::rtc::IceServerConfig resolveEffectiveIceConfig(
+        const nlohmann::json &acceptedMessage) const;
     SessionCallbacks makeChildCallbacks();
 
     void handleIceState(libwebrtc::RTCIceConnectionState state);
@@ -128,6 +132,7 @@ private:
 
     remote::core::EventLoop::TaskId inviteTimer_ = 0;
     remote::core::EventLoop::TaskId reconnectTimer_ = 0;
+    remote::core::EventLoop::TaskId peerDropCheckTimer_ = 0;
     nlohmann::json lastStats_ = nlohmann::json::object();
     std::deque<nlohmann::json> chatHistory_;
     EventPushCallback onEventPush_;

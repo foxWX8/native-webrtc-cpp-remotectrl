@@ -75,6 +75,7 @@ public:
         bool preferHardwareH264,
         std::string &errorOut);
     void stop(const libwebrtc::scoped_refptr<libwebrtc::RTCPeerConnection> &pc = nullptr);
+    void requestFrameRefresh();
     bool capturing() const noexcept { return capturing_; }
 
 private:

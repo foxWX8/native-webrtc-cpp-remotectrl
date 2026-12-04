@@ -13,6 +13,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <deque>
 #include <functional>
 #include <iostream>
 #include <memory>
@@ -60,7 +61,25 @@ bool verifyHttpHealthEndpoint(uint16_t port)
 
     if (res.result() != http::status::ok) return false;
     const auto body = nlohmann::json::parse(res.body(), nullptr, false);
-    return body.is_object() && body.value("status", "") == "ok";
+    if (!body.is_object() || body.value("status", "") != "ok") return false;
+
+    beast::tcp_stream rcStream(io);
+    rcStream.connect(resolver.resolve("127.0.0.1", std::to_string(port)));
+    http::request<http::empty_body> rcReq{http::verb::get, "/rc", 11};
+    rcReq.set(http::field::host, "127.0.0.1");
+    http::write(rcStream, rcReq);
+
+    beast::flat_buffer rcBuf;
+    http::response<http::string_body> rcRes;
+    http::read(rcStream, rcBuf, rcRes);
+    rcStream.socket().shutdown(tcp::socket::shutdown_both, ec);
+
+    if (rcRes.result() != http::status::ok) return false;
+    const std::string &html = rcRes.body();
+    return html.find("muted autoplay playsinline") != std::string::npos
+        && html.find("pingTimer") != std::string::npos
+        && html.find("video.request_frame") != std::string::npos
+        && html.find("session.bye") != std::string::npos;
 }
 
 // High-concurrency async WebSocket stress benchmark across multi-threaded IOCP/epoll server
@@ -89,6 +108,8 @@ bool runConcurrentWebSocketStressTest(uint16_t port, const std::string &secret)
         std::atomic<int> &regCounter;
         std::atomic<int> &doneCounter;
         std::string sessionId;
+        std::deque<std::shared_ptr<std::string>> outQueue;
+        bool writing = false;
 
         LightWsPeer(
             net::io_context &ioc,
@@ -133,9 +154,33 @@ bool runConcurrentWebSocketStressTest(uint16_t port, const std::string &secret)
         {
             auto text = std::make_shared<std::string>(j.dump());
             auto self = shared_from_this();
+            net::post(ws.get_executor(), [self, text]() mutable {
+                self->outQueue.push_back(std::move(text));
+                if (!self->writing) {
+                    self->flushNext();
+                }
+            });
+        }
+
+        void flushNext()
+        {
+            if (outQueue.empty()) {
+                writing = false;
+                return;
+            }
+            writing = true;
+            auto front = outQueue.front();
+            auto self = shared_from_this();
             ws.async_write(
-                net::buffer(*text),
-                [self, text](beast::error_code, std::size_t) {});
+                net::buffer(*front),
+                [self, front](beast::error_code ec, std::size_t) {
+                    if (!self->outQueue.empty()) self->outQueue.pop_front();
+                    if (ec) {
+                        self->writing = false;
+                        return;
+                    }
+                    self->flushNext();
+                });
         }
 
         void beginInvite()

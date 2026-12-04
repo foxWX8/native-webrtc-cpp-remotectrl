@@ -264,6 +264,19 @@ void CapturePipeline::stop(
     capturing_ = false;
 }
 
+void CapturePipeline::requestFrameRefresh()
+{
+    if (!capturing_) return;
+    applyEncodingProfile();
+
+    // Gently refresh Windows cursor coordinates in-place (zero pixel displacement)
+    // so DXGI Desktop Duplication wakes immediately even on a 100% static screen.
+    POINT pt{};
+    if (::GetCursorPos(&pt)) {
+        ::SetCursorPos(pt.x, pt.y);
+    }
+}
+
 void CapturePipeline::applyEncodingProfile()
 {
     if (!sender_) return;

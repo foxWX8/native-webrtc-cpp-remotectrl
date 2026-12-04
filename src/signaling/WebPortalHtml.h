@@ -54,7 +54,9 @@ html, body {
 .home-wrap {
     width: 100%; height: 100%; display: flex; flex-direction: column;
     align-items: center; justify-content: center; padding: 24px;
+    position: relative; z-index: 20; background: var(--bg-canvas);
 }
+.home-wrap.hidden-view { display: none; }
 .hero-box { max-width: 640px; width: 100%; display: flex; flex-direction: column; gap: 22px; }
 .brand-row { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; font-size: 15px; color: var(--text-secondary); }
 .grad-title {
@@ -80,23 +82,36 @@ html, body {
     background: var(--accent-primary); color: var(--accent-on);
     font-weight: 600; font-size: 14px; cursor: pointer; white-space: nowrap;
 }
-.status-line { font-size: 13px; color: var(--text-muted); display: flex; align-items: center; gap: 8px; }
+.status-line { font-size: 13px; color: var(--text-muted); display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .shimmer {
     height: 4px; width: 100%; border-radius: 999px; background: var(--gemini-grad);
     background-size: 200% 100%; animation: pulse 1.6s linear infinite; display: none;
 }
 @keyframes pulse { 0% { background-position: 0% 50%; } 100% { background-position: 200% 50%; } }
 
-/* Remote Video Stage */
+/* Remote Video Stage (kept rendered underneath so <video> decodes first frame cleanly before reveal!) */
 #stage-wrap {
-    position: fixed; inset: 0; background: #000; display: none;
-    align-items: center; justify-content: center;
+    position: fixed; inset: 0; background: #0B0C0E;
+    display: flex; align-items: center; justify-content: center;
+    visibility: hidden; opacity: 0; pointer-events: none;
+    transition: opacity 0.18s ease; z-index: 10;
 }
-#stage-wrap.active { display: flex; }
+#stage-wrap.active {
+    visibility: visible; opacity: 1; pointer-events: auto; z-index: 25;
+}
 #remote-video {
     width: 100%; height: 100%; object-fit: contain; outline: none; cursor: default;
 }
 #remote-video.fill { object-fit: fill; }
+
+/* Reconnecting Banner */
+.reconnect-pill {
+    position: fixed; top: 16px; left: 50%; transform: translateX(-50%);
+    padding: 6px 16px; border-radius: 999px;
+    background: rgba(176, 96, 0, 0.90); color: #FFF; font-size: 12.5px; font-weight: 500;
+    z-index: 55; display: none;
+}
+.reconnect-pill.show { display: block; }
 
 /* Floating Capsule */
 .capsule {
@@ -113,12 +128,12 @@ html, body {
 .pill-sel, .pill-btn {
     height: 32px; padding: 0 12px; border-radius: 999px; border: 1px solid var(--border-subtle);
     background: var(--bg-canvas); color: var(--text-primary); font-size: 12px; font-weight: 500;
-    line-height: 1; white-space: nowrap; cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
+    line-height: 1; white-space: nowrap; flex-shrink: 0; cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
 }
 .danger-btn {
     height: 32px; padding: 0 15px; border-radius: 999px; border: none;
     background: #B3261E; color: #FFF; font-size: 12.5px; font-weight: 600;
-    line-height: 1; white-space: nowrap; cursor: pointer;
+    line-height: 1; white-space: nowrap; flex-shrink: 0; cursor: pointer;
 }
 
 /* Collab Drawer */
@@ -159,16 +174,21 @@ html, body {
             </div>
             <div class="status-line">
                 <span id="sig-status">正在初始化信令通道...</span>
+                <button type="button" id="btn-cancel-wait" class="pill-btn" style="display:none;height:26px;">取消呼叫</button>
             </div>
         </form>
     </div>
 </div>
 
+<div id="reconnect-banner" class="reconnect-pill">网络波动，正在自动恢复画面连接...</div>
+
 <div id="stage-wrap">
-    <video id="remote-video" autoplay playsinline tabindex="0"></video>
+    <!-- muted is REQUIRED on initial load so Chrome/Edge/Safari allow zero-gesture autoplay! -->
+    <video id="remote-video" muted autoplay playsinline tabindex="0"></video>
+    <audio id="remote-audio" autoplay></audio>
 
     <div id="hud-capsule" class="capsule">
-        <span id="stat-badge" class="stat-text">连接中...</span>
+        <span id="stat-badge" class="stat-text">准备画面...</span>
         <select id="sel-display" class="pill-sel" style="display:none;"></select>
         <select id="sel-quality" class="pill-sel">
             <option value="720p30">720p 30fps</option>
@@ -179,6 +199,7 @@ html, body {
             <option value="2k60">2K 60fps</option>
             <option value="4k30">4K 30fps</option>
         </select>
+        <button type="button" id="btn-audio" class="pill-btn" title="开启或静音远端电脑声音">声音: 关</button>
         <button type="button" id="btn-scale" class="pill-btn">等比</button>
         <button type="button" id="btn-collab" class="pill-btn">聊天/文件</button>
         <button type="button" id="btn-fs" class="pill-btn">全屏</button>
@@ -210,11 +231,18 @@ html, body {
 (() => {
     const $ = id => document.getElementById(id);
     const myId = 'web-' + Math.random().toString(36).slice(2, 8);
-    let ws = null, wsReady = false, autoConnectPending = false;
+
+    let ws = null, wsReady = false, pingTimer = null;
+    let autoConnectPending = false, connectingInProgress = false;
     let pc = null, ctlCh = null, rtCh = null, fileCh = null;
-    let sessionId = '', targetPeer = '', ctlSeq = 0, rtSeq = 0;
-    let displayRev = 0, inputAllowed = true, stretch = false;
-    let hudTimer = null, statsTimer = null, lastBytes = 0, lastTs = 0;
+    let remoteDescReady = false, pendingIceCandidates = [];
+    let sigChain = Promise.resolve();
+
+    let sessionId = '', targetPeer = '', activeInviteId = '';
+    let ctlSeq = 0, rtSeq = 0;
+    let displayRev = 0, inputAllowed = true, stretch = false, audioEnabled = false;
+    let hudTimer = null, statsTimer = null, iceRecoverTimer = null, firstFrameFallbackTimer = null;
+    let lastBytes = 0, lastTs = 0;
     const incomingFiles = new Map();
 
     // DOM KeyboardEvent.code -> [winScanCode, winVirtualKey, extended]
@@ -282,35 +310,49 @@ html, body {
     }
 
     function connectSignaling(urlIdx = 0) {
+        clearInterval(pingTimer);
         const urls = candidateWsUrls();
         const url = urls[urlIdx % urls.length];
-        $('sig-status').textContent = `正在连接信令 ${url}...`;
+        if (!pc) $('sig-status').textContent = `正在连接信令 ${url}...`;
+
         ws = new WebSocket(url);
         let opened = false;
 
         ws.onopen = () => {
             opened = true;
             ws.send(JSON.stringify({ v: 2, type: 'register', userId: myId, deviceName: 'Web 浏览器端', proto: 2 }));
+            // Send application-level heartbeat every 15s so SignalingServer never drops idle sessions at 45s!
+            pingTimer = setInterval(() => {
+                sendSig({ v: 2, type: 'ping', timestamp: Date.now() });
+            }, 15000);
         };
         ws.onmessage = ev => {
             let m;
             try { m = JSON.parse(ev.data); } catch { return; }
-            handleSignaling(m);
+            // Serialize signaling processing strictly in order so ICE never races ahead of setRemoteDescription!
+            sigChain = sigChain.then(() => handleSignaling(m)).catch(() => {});
         };
         ws.onerror = () => {};
         ws.onclose = () => {
             wsReady = false;
+            clearInterval(pingTimer);
             if (!opened && urlIdx + 1 < urls.length) {
                 connectSignaling(urlIdx + 1);
                 return;
             }
-            $('sig-status').textContent = '信令已断开，2 秒后自动重连...';
+            if (!pc) {
+                $('sig-status').textContent = '信令已断开，2 秒后自动重连...';
+            }
             setTimeout(() => connectSignaling(0), 2000);
         };
     }
 
     function sendSig(obj) {
-        if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(obj));
+        if (ws && ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify(obj));
+            return true;
+        }
+        return false;
     }
 
     function startInvite() {
@@ -321,24 +363,49 @@ html, body {
             toast('正在等待信令就绪...');
             return;
         }
+        if (connectingInProgress) return;
+        connectingInProgress = true;
         targetPeer = peer;
+        activeInviteId = uuid4();
         $('shimmer-bar').style.display = 'block';
-        $('sig-status').textContent = `正在呼叫 ${peer}，等待对方响应...`;
+        $('connect-btn').disabled = true;
+        $('btn-cancel-wait').style.display = 'inline-flex';
+        $('sig-status').textContent = `正在连接 ${peer}，正在建立加密画面流...`;
         sendSig({
             v: 2,
             type: 'session.invite',
             toUserId: peer,
-            inviteId: uuid4(),
+            inviteId: activeInviteId,
             controllerName: '浏览器网页远控',
             accessKey: $('key-input').value.trim(),
             permissions: { screen: true, input: true, clipboard: true, file: true }
         });
     }
 
+    function resetLoadingUi(statusMsg) {
+        connectingInProgress = false;
+        $('shimmer-bar').style.display = 'none';
+        $('connect-btn').disabled = false;
+        $('btn-cancel-wait').style.display = 'none';
+        if (statusMsg) $('sig-status').textContent = statusMsg;
+    }
+
+    async function flushPendingIce() {
+        if (!pc || !remoteDescReady) return;
+        const batch = pendingIceCandidates.splice(0, pendingIceCandidates.length);
+        for (const c of batch) {
+            try { await pc.addIceCandidate(c); } catch {}
+        }
+    }
+
     async function handleSignaling(m) {
+        if (m.type === 'pong') return;
+
         if (m.type === 'registered') {
             wsReady = true;
-            $('sig-status').textContent = `信令已就绪 (${myId}) · 输入设备 ID 即可发起远控`;
+            if (!pc && !connectingInProgress) {
+                $('sig-status').textContent = `信令在线 (${myId}) · 输入设备 ID 即可发起远控`;
+            }
             if (autoConnectPending) {
                 autoConnectPending = false;
                 startInvite();
@@ -346,22 +413,21 @@ html, body {
             return;
         }
         if (m.type === 'error') {
-            $('shimmer-bar').style.display = 'none';
             const msg = m.detail || m.code || '请求失败';
-            $('sig-status').textContent = `连接未建立: ${msg}`;
+            if (!pc) resetLoadingUi(`连接未建立: ${msg}`);
             toast(msg);
             return;
         }
         if (m.type === 'session.reject') {
-            $('shimmer-bar').style.display = 'none';
             const r = m.reason || '对方拒绝了连接请求';
-            $('sig-status').textContent = `连接被拒绝: ${r}`;
+            resetLoadingUi(`连接被拒绝: ${r}`);
             toast(r);
             return;
         }
         if (m.type === 'session.accepted') {
             sessionId = m.sessionId || '';
             targetPeer = m.peerId || targetPeer;
+            $('sig-status').textContent = '对方已接受，正在解码远端桌面画面...';
             const iceServers = Array.isArray(m.iceServers) && m.iceServers.length > 0
                 ? m.iceServers
                 : [{ urls: 'stun:stun.l.google.com:19302' }];
@@ -369,34 +435,78 @@ html, body {
             return;
         }
         if (m.type === 'session.end' || m.type === 'hangup') {
-            teardownSession('远端已结束会话');
+            if (m.sessionId && sessionId && m.sessionId !== sessionId) return;
+            // Ignore transient signaling-only disconnect if P2P media & control channel are healthy
+            if (m.reason === 'peer_disconnected'
+                && pc && (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed')
+                && ctlCh && ctlCh.readyState === 'open') {
+                return;
+            }
+            teardownSession('远端已结束本次远程协助');
             return;
         }
         if (!pc) return;
+
         if (m.type === 'webrtc.answer' || m.type === 'answer') {
+            remoteDescReady = false;
             await pc.setRemoteDescription({ type: 'answer', sdp: m.sdp });
+            remoteDescReady = true;
+            await flushPendingIce();
         } else if (m.type === 'webrtc.offer' || m.type === 'offer') {
+            remoteDescReady = false;
             await pc.setRemoteDescription({ type: 'offer', sdp: m.sdp });
+            remoteDescReady = true;
+            await flushPendingIce();
             const ans = await pc.createAnswer();
             await pc.setLocalDescription(ans);
             sendSig({ v: 2, type: 'webrtc.answer', toUserId: targetPeer, sessionId, sdp: ans.sdp });
         } else if (m.type === 'webrtc.ice' || m.type === 'ice-candidate') {
-            if (m.candidate) {
-                try {
-                    await pc.addIceCandidate({
-                        sdpMid: m.mid ?? m.sdpMid ?? '0',
-                        sdpMLineIndex: m.mlineIndex ?? m.sdpMLineIndex ?? 0,
-                        candidate: m.candidate
-                    });
-                } catch {}
+            if (!m.candidate) return;
+            const candObj = {
+                sdpMid: m.mid ?? m.sdpMid ?? '0',
+                sdpMLineIndex: m.mlineIndex ?? m.sdpMLineIndex ?? 0,
+                candidate: m.candidate
+            };
+            if (!remoteDescReady || !pc.remoteDescription) {
+                pendingIceCandidates.push(candObj);
+            } else {
+                try { await pc.addIceCandidate(candObj); } catch {}
             }
         }
+    }
+
+    function revealVideoStage() {
+        clearTimeout(firstFrameFallbackTimer);
+        connectingInProgress = false;
+        $('connect-btn').disabled = false;
+        $('btn-cancel-wait').style.display = 'none';
+        $('shimmer-bar').style.display = 'none';
+        $('home-view').classList.add('hidden-view');
+        $('stage-wrap').classList.add('active');
+        const v = $('remote-video');
+        v.muted = true; // Video element stays muted; separate <audio> plays sound when user unmutes!
+        v.play().catch(() => {});
+        v.focus();
+        wakeHud();
+    }
+
+    async function triggerIceRecovery() {
+        if (!pc || !wsReady || !targetPeer || !sessionId) return;
+        try {
+            pc.restartIce();
+            const offer = await pc.createOffer({ iceRestart: true });
+            await pc.setLocalDescription(offer);
+            sendSig({ v: 2, type: 'webrtc.offer', toUserId: targetPeer, sessionId, sdp: offer.sdp });
+        } catch {}
     }
 
     async function startWebRtc(iceServers) {
         teardownPeerOnly();
         ctlSeq = 0; rtSeq = 0;
-        pc = new RTCPeerConnection({ iceServers });
+        remoteDescReady = false;
+        pendingIceCandidates = [];
+
+        pc = new RTCPeerConnection({ iceServers, iceCandidatePoolSize: 2 });
 
         pc.addTransceiver('video', { direction: 'recvonly' });
         pc.addTransceiver('audio', { direction: 'recvonly' });
@@ -406,19 +516,51 @@ html, body {
         fileCh = pc.createDataChannel('file', { ordered: true });
         fileCh.binaryType = 'arraybuffer';
 
+        ctlCh.onopen = () => {
+            sendCtl('video.request_frame', {});
+            setTimeout(() => {
+                if (pc && $('remote-video').videoWidth === 0) sendCtl('video.request_frame', {});
+            }, 400);
+            setTimeout(() => {
+                if (pc && $('remote-video').videoWidth === 0) sendCtl('video.request_frame', {});
+            }, 1000);
+        };
         ctlCh.onmessage = ev => handleControlJson(ev.data);
         fileCh.onmessage = ev => handleIncomingFilePacket(ev.data);
 
-        const stream = new MediaStream();
+        const v = $('remote-video');
+        const aud = $('remote-audio');
+
         pc.ontrack = ev => {
-            stream.addTrack(ev.track);
-            const v = $('remote-video');
-            if (v.srcObject !== stream) v.srcObject = stream;
-            v.play().catch(() => {});
-            $('stage-wrap').classList.add('active');
-            $('shimmer-bar').style.display = 'none';
-            v.focus();
-            wakeHud();
+            if (ev.track.kind === 'video') {
+                // Dedicated single-track MediaStream on muted <video> guarantees zero-gesture autoplay!
+                const videoStream = new MediaStream([ev.track]);
+                v.muted = true;
+                v.srcObject = videoStream;
+
+                const onFrameReady = () => {
+                    if (v.videoWidth > 0) {
+                        v.removeEventListener('loadeddata', onFrameReady);
+                        v.removeEventListener('resize', onFrameReady);
+                        revealVideoStage();
+                    }
+                };
+                v.addEventListener('loadeddata', onFrameReady);
+                v.addEventListener('resize', onFrameReady);
+                v.play().then(() => {
+                    if (v.videoWidth > 0) revealVideoStage();
+                }).catch(() => {});
+
+                // Safety fallback: reveal stage within 1.5s even if desktop is static
+                clearTimeout(firstFrameFallbackTimer);
+                firstFrameFallbackTimer = setTimeout(() => {
+                    if (pc) revealVideoStage();
+                }, 1500);
+            } else if (ev.track.kind === 'audio') {
+                aud.srcObject = new MediaStream([ev.track]);
+                aud.muted = !audioEnabled;
+                if (audioEnabled) aud.play().catch(() => {});
+            }
         };
 
         pc.onicecandidate = ev => {
@@ -432,9 +574,23 @@ html, body {
             }
         };
 
-        pc.onconnectionstatechange = () => {
-            if (pc.connectionState === 'failed') {
-                teardownSession('P2P/TURN 媒体连接失败');
+        pc.oniceconnectionstatechange = () => {
+            if (!pc) return;
+            const st = pc.iceConnectionState;
+            if (st === 'connected' || st === 'completed') {
+                clearTimeout(iceRecoverTimer);
+                $('reconnect-banner').classList.remove('show');
+            } else if (st === 'disconnected') {
+                $('reconnect-banner').classList.add('show');
+                triggerIceRecovery();
+                clearTimeout(iceRecoverTimer);
+                iceRecoverTimer = setTimeout(() => {
+                    if (pc && pc.iceConnectionState === 'disconnected') {
+                        teardownSession('网络中断超过 15 秒，连接已断开');
+                    }
+                }, 15000);
+            } else if (st === 'failed') {
+                triggerIceRecovery();
             }
         };
 
@@ -466,7 +622,12 @@ html, body {
         let env;
         try { env = JSON.parse(raw); } catch { return; }
         const p = env.payload || {};
+        if (env.type === 'session.bye') {
+            teardownSession('远端已结束本次远程协助');
+            return;
+        }
         if (env.type === 'control.ready') {
+            if ($('remote-video').videoWidth === 0) sendCtl('video.request_frame', {});
             displayRev = p.displayRevision || 0;
             inputAllowed = !!(p.permissions ? p.permissions.input : true);
             if (p.qualityPreset) $('sel-quality').value = p.qualityPreset;
@@ -522,6 +683,7 @@ html, body {
         const btnName = b => (b === 2 ? 'right' : (b === 1 ? 'middle' : 'left'));
         v.addEventListener('mousedown', e => {
             v.focus();
+            if (v.paused) v.play().catch(() => {});
             if (!inputAllowed) return;
             e.preventDefault();
             const pt = mapVideoNormalized(e.clientX, e.clientY);
@@ -632,11 +794,12 @@ html, body {
     async function pollStats() {
         if (!pc) return;
         const reports = await pc.getStats();
-        let rtt = -1, fps = -1, bytes = 0;
+        let rtt = -1, fps = -1, bytes = 0, relayed = false;
         reports.forEach(r => {
-            if (r.type === 'candidate-pair' && r.state === 'succeeded' && r.currentRoundTripTime !== undefined) {
-                rtt = Math.round(r.currentRoundTripTime * 1000);
+            if (r.type === 'candidate-pair' && r.state === 'succeeded') {
+                if (r.currentRoundTripTime !== undefined) rtt = Math.round(r.currentRoundTripTime * 1000);
             }
+            if (r.type === 'local-candidate' && r.candidateType === 'relay') relayed = true;
             if (r.type === 'inbound-rtp' && r.kind === 'video') {
                 if (r.framesPerSecond !== undefined) fps = Math.round(r.framesPerSecond);
                 bytes = r.bytesReceived || 0;
@@ -650,7 +813,7 @@ html, body {
         lastBytes = bytes; lastTs = now;
         const v = $('remote-video');
         const res = v.videoWidth ? `${v.videoWidth}×${v.videoHeight} · ` : '';
-        $('stat-badge').textContent = `${res}${rtt >= 0 ? rtt + ' ms' : '-- ms'} · ${fps >= 0 ? fps + ' fps' : '-- fps'}${mbps}`;
+        $('stat-badge').textContent = `${res}${rtt >= 0 ? rtt + ' ms' : '-- ms'} · ${fps >= 0 ? fps + ' fps' : '-- fps'}${mbps}${relayed ? ' · TURN' : ''}`;
     }
 
     function wakeHud() {
@@ -675,24 +838,44 @@ html, body {
 
     function teardownPeerOnly() {
         clearInterval(statsTimer);
+        clearTimeout(iceRecoverTimer);
+        clearTimeout(firstFrameFallbackTimer);
+        $('reconnect-banner').classList.remove('show');
         try { if (ctlCh) ctlCh.close(); if (rtCh) rtCh.close(); if (fileCh) fileCh.close(); if (pc) pc.close(); } catch {}
         ctlCh = rtCh = fileCh = pc = null;
+        remoteDescReady = false;
+        pendingIceCandidates = [];
         lastBytes = 0; lastTs = 0;
     }
 
     function teardownSession(reason) {
         teardownPeerOnly();
         $('stage-wrap').classList.remove('active');
+        $('home-view').classList.remove('hidden-view');
         $('collab-drawer').classList.remove('open');
-        $('shimmer-bar').style.display = 'none';
         $('remote-video').srcObject = null;
-        $('sig-status').textContent = reason || '会话已结束';
+        $('remote-audio').srcObject = null;
+        sessionId = '';
+        resetLoadingUi(reason || '会话已结束');
         if (reason) toast(reason);
     }
 
     $('connect-form').addEventListener('submit', e => { e.preventDefault(); startInvite(); });
+    $('btn-cancel-wait').addEventListener('click', () => {
+        if (targetPeer && activeInviteId) {
+            sendSig({ v: 2, type: 'session.reject', toUserId: targetPeer, inviteId: activeInviteId, reason: 'cancelled' });
+        }
+        teardownSession('已取消连接请求');
+    });
     $('sel-quality').addEventListener('change', e => sendCtl('quality.set', { preset: e.target.value }));
     $('sel-display').addEventListener('change', e => sendCtl('display.select', { index: Number(e.target.value) }));
+    $('btn-audio').addEventListener('click', () => {
+        audioEnabled = !audioEnabled;
+        const aud = $('remote-audio');
+        aud.muted = !audioEnabled;
+        if (audioEnabled) aud.play().catch(() => {});
+        $('btn-audio').textContent = audioEnabled ? '声音: 开' : '声音: 关';
+    });
     $('btn-scale').addEventListener('click', () => {
         stretch = !stretch;
         $('remote-video').classList.toggle('fill', stretch);
@@ -705,9 +888,17 @@ html, body {
         else document.exitFullscreen().catch(() => {});
     });
     $('btn-hangup').addEventListener('click', () => {
+        sendCtl('session.bye', { reason: 'user_hangup' });
         if (targetPeer && sessionId) sendSig({ v: 2, type: 'session.end', toUserId: targetPeer, sessionId, reason: 'user_hangup' });
         teardownSession('已断开远程连接');
     });
+    const cleanUnload = () => {
+        sendCtl('session.bye', { reason: 'tab_closed' });
+        if (targetPeer && sessionId) sendSig({ v: 2, type: 'session.end', toUserId: targetPeer, sessionId, reason: 'tab_closed' });
+        teardownPeerOnly();
+    };
+    window.addEventListener('pagehide', cleanUnload);
+    window.addEventListener('beforeunload', cleanUnload);
     const sendChatMsg = () => {
         const t = $('chat-in').value.trim();
         if (!t) return;

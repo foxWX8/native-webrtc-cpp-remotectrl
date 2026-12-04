@@ -250,6 +250,12 @@ bool HostSession::sendFile(
     return fileChannel_.startSendFile(localPathUtf8, errorOut);
 }
 
+bool HostSession::sendBye(const std::string &reason)
+{
+    if (!router_.controlReady()) return false;
+    return router_.sendReliable("session.bye", {{"reason", reason}});
+}
+
 nlohmann::json HostSession::statsJson() const
 {
     const auto geom = capturePipeline_.activeDisplayGeometry();
@@ -280,11 +286,35 @@ void HostSession::sendControlReady()
         {"width", geom.width},
         {"height", geom.height}
     });
+
+    if (permissions_.screen) {
+        capturePipeline_.requestFrameRefresh();
+        const auto alive = alive_;
+        loop_.postDelayed(350, [this, alive]() {
+            if (alive->load() && permissions_.screen) {
+                capturePipeline_.requestFrameRefresh();
+            }
+        });
+    }
 }
 
 void HostSession::onJsonMessage(
     const std::string &type, const nlohmann::json &payload)
 {
+    if (type == "session.bye") {
+        const std::string reason = payload.value("reason", std::string("对方已结束远程会话"));
+        if (callbacks_.onRemoteBye) {
+            callbacks_.onRemoteBye(reason);
+        }
+        return;
+    }
+
+    if (type == "video.request_frame") {
+        if (permissions_.screen) {
+            capturePipeline_.requestFrameRefresh();
+        }
+        return;
+    }
     if (type == "input.pointer_move") {
         if (!permissions_.input) return;
         const uint32_t rev = payload.value("displayRevision", 0U);

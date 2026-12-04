@@ -55,6 +55,7 @@ public:
 
     bool sendChat(const std::string &text);
     bool sendFile(const std::string &localPathUtf8, std::string &errorOut);
+    bool sendBye(const std::string &reason);
 
     const std::string &sessionId() const noexcept { return sessionId_; }
     const std::string &remotePeerId() const noexcept { return remotePeerId_; }
