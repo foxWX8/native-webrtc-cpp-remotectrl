@@ -274,7 +274,10 @@ void SettingsService::recordRecentPeer(
     const std::string &peerId, const std::string &knownName)
 {
     const std::string clean = remote::core::trim(peerId);
-    if (clean.empty() || clean == localDeviceId_) return;
+    // Skip empty, self, or ephemeral one-time browser portal IDs (web-xxxxxx)
+    if (clean.empty() || clean == localDeviceId_ || clean.rfind("web-", 0) == 0) {
+        return;
+    }
 
     std::string existingAlias;
     for (const auto &e : recentPeers_) {
@@ -310,6 +313,29 @@ void SettingsService::removeRecentPeer(const std::string &peerId)
             [&peerId](const RecentPeerEntry &e) { return e.peerId == peerId; }),
         recentPeers_.end());
     saveLists();
+}
+
+size_t SettingsService::purgeOfflineRecentPeers(
+    const std::vector<RecentPeerEntry> &queried,
+    const std::vector<std::string> &onlinePeerIds)
+{
+    const size_t before = recentPeers_.size();
+    recentPeers_.erase(
+        std::remove_if(
+            recentPeers_.begin(), recentPeers_.end(),
+            [&](const RecentPeerEntry &e) {
+                if (std::find(onlinePeerIds.begin(), onlinePeerIds.end(), e.peerId)
+                    != onlinePeerIds.end()) return false;
+                // Preserve connections added or used again while the query was in flight.
+                return std::any_of(queried.begin(), queried.end(), [&](const RecentPeerEntry &q) {
+                    return q.peerId == e.peerId && q.lastConnectedMs == e.lastConnectedMs;
+                });
+            }),
+        recentPeers_.end());
+
+    const size_t removed = before - recentPeers_.size();
+    if (removed) saveLists();
+    return removed;
 }
 
 void SettingsService::setPeerRemark(

@@ -123,15 +123,16 @@ public:
         onMsg_ = std::move(onMsg);
     }
 
-    void setWatchPeers(std::vector<std::string> peers)
+    bool setWatchPeers(std::vector<std::string> peers, PeersCallback onSnapshot = {})
     {
         {
             std::lock_guard lock(stateMutex_);
             watchPeers_ = peers;
         }
-        if (connected()) {
-            sendMessage(msg::makeSubscribePresence(peers));
-        }
+        if (!connected()) return false;
+        auto request = msg::makeSubscribePresence(peers);
+        if (onSnapshot) request["discover"] = true;
+        return sendMessage(request, std::move(onSnapshot));
     }
 
     void connect(
@@ -193,7 +194,7 @@ public:
         }
     }
 
-    bool sendMessage(const nlohmann::json &message)
+    bool sendMessage(const nlohmann::json &message, PeersCallback onSnapshot = {})
     {
         std::string payload;
         try {
@@ -207,6 +208,12 @@ public:
             std::lock_guard lock(ioMutex_);
             io = activeIo_;
             if (!io) return false;
+            // v2 replies to each of these messages with one ordered, untagged snapshot.
+            const auto type = message.find("type");
+            if (type != message.end() && (*type == "register" || *type == "presence.subscribe"
+                                          || *type == "presence.query")) {
+                snapshotCallbacks_.push_back(std::move(onSnapshot));
+            }
             outgoingQueue_.push_back(std::move(payload));
         }
         auto self = shared_from_this();
@@ -469,6 +476,7 @@ private:
             activeRawSock_.reset();
         }
         outgoingQueue_.clear();
+        snapshotCallbacks_.clear();
         writing_ = false;
         activeIo_.reset();
     }
@@ -676,6 +684,19 @@ private:
 
         if (type == "presence_snapshot" || type == "presence" || type == "presence_batch") {
             processPresence(msg, localUserId);
+            if (type == "presence_snapshot") {
+                PeersCallback callback;
+                {
+                    std::lock_guard lock(ioMutex_);
+                    if (!snapshotCallbacks_.empty()) {
+                        callback = std::move(snapshotCallbacks_.front());
+                        snapshotCallbacks_.pop_front();
+                    }
+                }
+                if (callback && msg.contains("users") && msg["users"].is_array()) {
+                    callback(onlinePeers());
+                }
+            }
             return;
         }
 
@@ -776,6 +797,11 @@ private:
         {
             std::lock_guard lock(stateMutex_);
             connected_ = isConn;
+            if (!isConn) {
+                onlinePeerIds_.clear();
+                peerStates_.clear();
+                peerNames_.clear();
+            }
             state_ = nextState;
             detail_ = nextDetail;
         }
@@ -827,6 +853,7 @@ private:
     std::shared_ptr<tcp::socket> activeRawSock_;
     std::shared_ptr<net::steady_timer> heartbeatTimer_;
     std::deque<std::string> outgoingQueue_;
+    std::deque<PeersCallback> snapshotCallbacks_;
     bool writing_ = false;
 
     std::atomic_int serverProto_{1};
@@ -891,6 +918,12 @@ bool SignalingClient::sendMessage(const nlohmann::json &message)
 bool SignalingClient::connected() const
 {
     return impl_->connected();
+}
+
+bool SignalingClient::refreshPresence(const std::vector<std::string> &peerIds, PeersCallback onSnapshot)
+{
+    if (!connected() || negotiatedProtocolVersion() < 2) return false;
+    return impl_->setWatchPeers(peerIds, std::move(onSnapshot));
 }
 
 int SignalingClient::negotiatedProtocolVersion() const noexcept

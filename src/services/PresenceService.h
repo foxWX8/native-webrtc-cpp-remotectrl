@@ -35,6 +35,7 @@ public:
     void connectSignaling(const std::string &host = {}, int port = 0);
     void disconnectSignaling();
     void reconnectWithNewIdentity();
+    void refreshAndCleanOfflinePeers();
 
     remote::signaling::SignalingClient &client() noexcept { return client_; }
     const remote::signaling::SignalingClient &client() const noexcept { return client_; }
@@ -42,6 +43,9 @@ public:
     nlohmann::json snapshotJson() const;
 
 private:
+    void finishRefresh(const std::string &error, size_t purged = 0);
+    remote::core::EventLoop::TaskId refreshTimer_ = 0;
+    uint64_t refreshGeneration_ = 0;
     remote::core::EventLoop &loop_;
     remote::core::Logger &logger_;
     SettingsService &settings_;

@@ -53,6 +53,7 @@ public:
 
     void disconnectFromServer();
     bool sendMessage(const nlohmann::json &message);
+    bool refreshPresence(const std::vector<std::string> &peerIds, PeersCallback onSnapshot);
 
     bool connected() const;
     int negotiatedProtocolVersion() const noexcept;

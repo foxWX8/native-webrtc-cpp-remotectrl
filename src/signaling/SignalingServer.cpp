@@ -947,7 +947,11 @@ public:
             }
         }
         updateWatchSubscriptions(sender, peers);
-        sendTargetedPresenceSnapshot(sender, peers);
+        if (msg.contains("discover") && msg["discover"] == true) {
+            sendInitialPresenceSnapshot(sender, sender->registeredUserId(), peers);
+        } else {
+            sendTargetedPresenceSnapshot(sender, peers);
+        }
     }
 
     void handlePresenceQuery(
@@ -959,7 +963,11 @@ public:
                 if (item.is_string()) peers.push_back(item.get<std::string>());
             }
         }
-        sendTargetedPresenceSnapshot(sender, peers);
+        if (peers.empty()) {
+            sendInitialPresenceSnapshot(sender, sender->registeredUserId(), {});
+        } else {
+            sendTargetedPresenceSnapshot(sender, peers);
+        }
     }
 
     void handleV2Message(

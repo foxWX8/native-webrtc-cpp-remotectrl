@@ -4,8 +4,8 @@
 IDI_APP_ICON ICON "app.ico"
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 2,1,2,0
- PRODUCTVERSION 2,1,2,0
+ FILEVERSION 2,1,3,0
+ PRODUCTVERSION 2,1,3,0
  FILEFLAGSMASK 0x3fL
  FILEFLAGS 0x0L
  FILEOS VOS_NT_WINDOWS32
@@ -18,11 +18,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "RemoteCtrl Open Source"
             VALUE "FileDescription", "RemoteCtrl Native WebRTC Desktop Client"
-            VALUE "FileVersion", "2.1.2.0"
+            VALUE "FileVersion", "2.1.3.0"
             VALUE "InternalName", "RemoteCtrl_rtc.exe"
             VALUE "OriginalFilename", "RemoteCtrl_rtc.exe"
             VALUE "ProductName", "RemoteCtrl"
-            VALUE "ProductVersion", "2.1.2"
+            VALUE "ProductVersion", "2.1.3"
         END
     END
     BLOCK "VarFileInfo"

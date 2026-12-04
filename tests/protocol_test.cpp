@@ -363,6 +363,7 @@ int main()
     std::vector<nlohmann::json> hostInbox;
     std::atomic_bool ctrlOnline{false};
     std::atomic_bool hostOnline{false};
+    std::atomic_bool refreshFoundHost{false};
 
     remote::signaling::SignalingClient controller;
     controller.setCallbacks(
@@ -393,6 +394,16 @@ int main()
     });
     if (!ok) {
         std::cerr << "[FAIL] Clients failed to connect via Boost.Beast WebSocket v2\n";
+    }
+
+    if (ok) {
+        // Queue an empty targeted snapshot before refreshing. Only the refresh
+        // reply should complete the request and include the discovered LAN peer.
+        controller.setWatchPeers({"offline-contact"});
+        ok = controller.refreshPresence({"offline-contact"}, [&](const auto &peers) {
+            refreshFoundHost.store(peers.size() == 1 && peers.front().userId == "host-node-02");
+        }) && waitUntil(1500, [&] { return refreshFoundHost.load(); });
+        if (!ok) std::cerr << "[FAIL] Refresh did not return the current online contacts\n";
     }
 
     const std::string inviteId = "inv-test-001";

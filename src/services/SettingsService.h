@@ -79,6 +79,8 @@ public:
 
     void recordRecentPeer(const std::string &peerId, const std::string &knownName = {});
     void removeRecentPeer(const std::string &peerId);
+    size_t purgeOfflineRecentPeers(const std::vector<RecentPeerEntry> &queried,
+                                   const std::vector<std::string> &onlinePeerIds);
     void setPeerRemark(const std::string &peerId, const std::string &remark);
     void learnPeerDeviceName(const std::string &peerId, const std::string &deviceName);
     std::string resolvePeerName(const std::string &peerId, const std::string &liveName = {}) const;

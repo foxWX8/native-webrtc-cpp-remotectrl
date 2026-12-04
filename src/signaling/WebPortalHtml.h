@@ -795,17 +795,56 @@ html, body {
     async function pollStats() {
         if (!pc) return;
         const reports = await pc.getStats();
-        let rtt = -1, fps = -1, bytes = 0, relayed = false;
+        let rtt = -1, fps = -1, bytes = 0;
+        let selectedPairId = '';
+        const pairs = new Map();
+        const cands = new Map();
+
         reports.forEach(r => {
-            if (r.type === 'candidate-pair' && r.state === 'succeeded') {
-                if (r.currentRoundTripTime !== undefined) rtt = Math.round(r.currentRoundTripTime * 1000);
-            }
-            if (r.type === 'local-candidate' && r.candidateType === 'relay') relayed = true;
-            if (r.type === 'inbound-rtp' && r.kind === 'video') {
+            if (r.type === 'transport' && r.selectedCandidatePairId) {
+                selectedPairId = r.selectedCandidatePairId;
+            } else if (r.type === 'candidate-pair') {
+                pairs.set(r.id, r);
+            } else if (r.type === 'local-candidate' || r.type === 'remote-candidate') {
+                cands.set(r.id, r);
+            } else if (r.type === 'inbound-rtp' && r.kind === 'video') {
                 if (r.framesPerSecond !== undefined) fps = Math.round(r.framesPerSecond);
                 bytes = r.bytesReceived || 0;
             }
         });
+
+        let activePair = selectedPairId ? pairs.get(selectedPairId) : null;
+        if (!activePair) {
+            let bestBytes = -1;
+            pairs.forEach(p => {
+                if (p.state === 'succeeded' || p.nominated || p.selected) {
+                    const b = (p.bytesReceived || 0) + (p.bytesSent || 0);
+                    if (p.selected || b > bestBytes) {
+                        bestBytes = b;
+                        activePair = p;
+                    }
+                }
+            });
+        }
+
+        let routeTag = '';
+        if (activePair) {
+            if (activePair.currentRoundTripTime !== undefined) {
+                rtt = Math.round(activePair.currentRoundTripTime * 1000);
+            }
+            const lc = cands.get(activePair.localCandidateId);
+            const rc = cands.get(activePair.remoteCandidateId);
+            const lt = lc ? lc.candidateType : '';
+            const rt = rc ? rc.candidateType : '';
+            if (lt === 'relay' || rt === 'relay') {
+                routeTag = ' · TURN';
+            } else if (lt === 'host' && rt === 'host') {
+                routeTag = ' · LAN';
+            } else if (lt || rt) {
+                routeTag = ' · P2P';
+            }
+        }
+
         const now = performance.now();
         let mbps = '';
         if (lastTs > 0 && bytes >= lastBytes) {
@@ -814,7 +853,7 @@ html, body {
         lastBytes = bytes; lastTs = now;
         const v = $('remote-video');
         const res = v.videoWidth ? `${v.videoWidth}×${v.videoHeight} · ` : '';
-        $('stat-badge').textContent = `${res}${rtt >= 0 ? rtt + ' ms' : '-- ms'} · ${fps >= 0 ? fps + ' fps' : '-- fps'}${mbps}${relayed ? ' · TURN' : ''}`;
+        $('stat-badge').textContent = `${res}${rtt >= 0 ? rtt + ' ms' : '-- ms'} · ${fps >= 0 ? fps + ' fps' : '-- fps'}${mbps}${routeTag}`;
     }
 
     function wakeHud() {

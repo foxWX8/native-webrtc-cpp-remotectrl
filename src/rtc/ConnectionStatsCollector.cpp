@@ -57,8 +57,11 @@ StatsSample ConnectionStatsCollector::parseReports(
     bool hasInboundVideoStats = false;
     bool hasOutboundVideoStats = false;
     std::unordered_map<std::string, nlohmann::json> candidatesById;
+    std::unordered_map<std::string, nlohmann::json> pairsById;
+    std::string transportSelectedPairId;
     nlohmann::json selectedPair;
     int selectedPairScore = -1;
+    uint64_t selectedPairTraffic = 0;
 
     for (size_t i = 0; i < reports.size(); ++i) {
         const auto &report = reports[i];
@@ -83,6 +86,14 @@ StatsSample ConnectionStatsCollector::parseReports(
             kind == "video"
             || (obj.contains("framesDecoded") && obj["framesDecoded"].is_number())
             || (obj.contains("framesEncoded") && obj["framesEncoded"].is_number());
+
+        if (type == "transport") {
+            const std::string spId = obj.value("selectedCandidatePairId", std::string{});
+            if (!spId.empty()) {
+                transportSelectedPairId = spId;
+            }
+            continue;
+        }
 
         if (type == "local-candidate" || type == "remote-candidate") {
             const std::string id = obj.value("id", report->id().std_string());
@@ -141,20 +152,23 @@ StatsSample ConnectionStatsCollector::parseReports(
                 }
             }
         } else if (type == "candidate-pair") {
+            const std::string pairId = obj.value("id", report->id().std_string());
             const int score =
                 obj.value("selected", false)
                     ? 3
-                    : obj.value("nominated", false)
+                    : (obj.value("nominated", false) && obj.value("state", std::string{}) == "succeeded")
                       ? 2
                       : obj.value("state", std::string{}) == "succeeded"
                         ? 1
                         : -1;
-            const double seconds = readDouble(obj, "currentRoundTripTime", -1.0);
-            if (score >= 0 && seconds >= 0.0) {
-                sample.rttMs = seconds * 1000.0;
+            const uint64_t traffic = readU64(obj, "bytesSent") + readU64(obj, "bytesReceived");
+            if (!pairId.empty()) {
+                pairsById[pairId] = obj;
             }
-            if (score > selectedPairScore) {
+            if (score > selectedPairScore
+                || (score == selectedPairScore && score >= 0 && traffic > selectedPairTraffic)) {
                 selectedPairScore = score;
+                selectedPairTraffic = traffic;
                 selectedPair = std::move(obj);
             }
         } else if (type == "remote-inbound-rtp" && sample.rttMs < 0.0) {
@@ -165,7 +179,15 @@ StatsSample ConnectionStatsCollector::parseReports(
         }
     }
 
+    if (!transportSelectedPairId.empty() && pairsById.count(transportSelectedPairId)) {
+        selectedPair = pairsById[transportSelectedPairId];
+    }
+
     if (selectedPair.is_object() && !selectedPair.empty()) {
+        const double pairRttSec = readDouble(selectedPair, "currentRoundTripTime", -1.0);
+        if (pairRttSec >= 0.0) {
+            sample.rttMs = pairRttSec * 1000.0;
+        }
         const std::string localId =
             selectedPair.value("localCandidateId", std::string{});
         const std::string remoteId =

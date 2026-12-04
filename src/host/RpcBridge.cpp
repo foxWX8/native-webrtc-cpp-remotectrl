@@ -354,6 +354,11 @@ nlohmann::json RpcBridge::dispatchMethod(
         return updated;
     }
 
+    if (method == "presence.refreshAndClean") {
+        presence_.refreshAndCleanOfflinePeers();
+        return {};
+    }
+
     if (method == "diagnostics.export") {
         const std::string savedPath = diagnostics_.exportReportToDisk(
             sessions_.snapshotJson(), sessions_.statsSnapshotJson());

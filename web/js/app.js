@@ -179,12 +179,21 @@ function render(state) {
         pane.classList.toggle('active', pane.id === `view-${state.activeView}`);
     });
 
-    // 3. Signaling Status Pill
+    // 3. Signaling Status Pill (exclude ephemeral web-* browser portals from desktop peer count)
+    const desktopOnlinePeers = (presence.connected ? presence.onlinePeers || [] : []).filter(
+        (p) => p.userId && !p.userId.startsWith('web-')
+    );
+    const refreshButton = $('btn-refresh-peers');
+    refreshButton.disabled = !presence.connected || presence.proto < 2 || !!presence.refreshing;
+    refreshButton.classList.toggle('spinning', !!presence.refreshing);
+    refreshButton.title = !presence.connected ? '连接信令服务器后可刷新'
+        : presence.proto < 2 ? '当前信令服务器不支持查询在线联系人'
+        : '刷新在线联系人并清理离线记录';
     const pill = $('signal-pill');
     pill.classList.toggle('online', !!presence.connected);
     pill.classList.toggle('connecting', !presence.connected && presence.state === 'connecting');
     $('signal-text').textContent = presence.connected
-        ? `在线 · ${(presence.onlinePeers || []).length} 台伙伴`
+        ? `在线 · ${desktopOnlinePeers.length} 台伙伴`
         : (presence.detail || '信令未连接');
 
     // 4. Local Name, Local ID & Home Greeting
@@ -267,9 +276,8 @@ function render(state) {
         return '未命名设备';
     };
 
-    const onlineSet = new Map((presence.onlinePeers || []).map((p) => [p.userId, p]));
     const mergedPeers = [];
-    for (const p of presence.onlinePeers || []) {
+    for (const p of desktopOnlinePeers) {
         mergedPeers.push({
             id: p.userId,
             name: resolveDisplayName(p.userId, p.displayName || p.deviceName),
@@ -278,24 +286,13 @@ function render(state) {
             state: p.state
         });
     }
-    for (const r of settings.recentPeers || []) {
-        if (!onlineSet.has(r.peerId) && r.peerId !== settings.localDeviceId) {
-            mergedPeers.push({
-                id: r.peerId,
-                name: resolveDisplayName(r.peerId, r.displayName || r.alias),
-                rawCustomName: remarks[r.peerId] || (r.alias !== r.peerId ? r.alias : ''),
-                online: false,
-                state: 'offline'
-            });
-        }
-    }
 
     const peerContainer = $('sidebar-peers');
     peerContainer.innerHTML = '';
     if (mergedPeers.length === 0) {
         const empty = document.createElement('div');
         empty.style.cssText = 'padding:10px 12px;font-size:12px;color:var(--text-muted);';
-        empty.textContent = '暂无在线或最近联系人';
+        empty.textContent = presence.connected ? '当前暂无其他在线联系人' : '信令连接后显示在线联系人';
         peerContainer.appendChild(empty);
     } else {
         for (const item of mergedPeers) {
@@ -303,7 +300,7 @@ function render(state) {
             row.className = 'peer-row';
             row.innerHTML = `
                 <div class="peer-row-left">
-                    <span class="signal-dot" style="background:${item.online ? 'var(--status-online)' : 'var(--text-muted)'}"></span>
+                    <span class="signal-dot" style="background:var(--status-online)"></span>
                     <div class="peer-meta-stack">
                         <div class="peer-name-text"></div>
                         <div class="peer-id-subtext"></div>
@@ -311,7 +308,7 @@ function render(state) {
                 </div>
                 <div class="peer-row-right">
                     <button type="button" class="peer-edit-btn" title="修改备注名称">✎</button>
-                    <span class="peer-tag ${item.online ? 'online' : ''}">${item.online ? (item.state === 'busy' ? '会话中' : '空闲') : '最近'}</span>
+                    <span class="peer-tag online">${item.state === 'busy' ? '会话中' : '在线'}</span>
                 </div>
             `;
             row.querySelector('.peer-name-text').textContent = item.name;
@@ -413,7 +410,9 @@ function render(state) {
     const rtt = stats.rttMs >= 0 ? `${Math.round(stats.rttMs)} ms` : '-- ms';
     const fps = stats.fps >= 0 ? `${Math.round(stats.fps)} fps` : '-- fps';
     const mbps = stats.bitrateMbps >= 0 ? `${stats.bitrateMbps.toFixed(1)} Mbps` : '';
-    const shortRoute = stats.relayed ? ' · TURN' : (stats.route ? ' · P2P' : '');
+    const shortRoute = stats.relayed
+        ? ' · TURN'
+        : (stats.route ? (stats.route.includes('局域网') ? ' · LAN' : ' · P2P') : '');
     const telemetryEl = $('capsule-telemetry');
     telemetryEl.textContent =
         `${rtt} · ${fps}${mbps ? ' · ' + mbps : ''}${shortRoute}${stats.hwEncode ? ' · HW' : ''}`;
@@ -507,6 +506,14 @@ function bindEvents() {
     // Sidebar & Navigation
     $('btn-toggle-sidebar').addEventListener('click', () => {
         store.update((s) => { s.sidebarCollapsed = !s.sidebarCollapsed; });
+    });
+    $('btn-refresh-peers').addEventListener('click', () => {
+        store.update((s) => { s.presence.refreshing = true; });
+        rpc.call('presence.refreshAndClean')
+            .catch((err) => {
+                store.update((s) => { s.presence.refreshing = false; });
+                showToast(err.message);
+            });
     });
     $('btn-new-session').addEventListener('click', () => {
         switchView('home');
@@ -774,6 +781,13 @@ function registerRpcNotifications() {
                 s.presence.onlinePeers = data.onlinePeers;
             }
         });
+    });
+
+    rpc.on('event.presence.refreshFinished', ({ error, purgedCount }) => {
+        store.update((s) => { s.presence.refreshing = false; });
+        showToast(error || (purgedCount
+            ? `已清理 ${purgedCount} 条离线记录`
+            : '在线联系人已刷新'));
     });
 
     rpc.on('event.session.stateChanged', (sessionSnap) => {
