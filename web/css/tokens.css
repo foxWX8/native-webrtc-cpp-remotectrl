@@ -1,0 +1,85 @@
+/* Google Gemini Official Design Language Tokens (Light & Dark) */
+:root,
+[data-theme="light"] {
+    --bg-canvas: #FFFFFF;
+    --bg-sidebar: #F0F4F9;
+    --bg-surface: #F0F4F9;
+    --bg-surface-hover: #E3E9F1;
+    --bg-surface-active: #D7E0EC;
+    --bg-elevated: #FFFFFF;
+    --bg-capsule: rgba(240, 244, 249, 0.90);
+    --bg-scrim: rgba(19, 19, 20, 0.36);
+
+    --text-primary: #1F1F1F;
+    --text-secondary: #444746;
+    --text-muted: #747775;
+    --text-on-accent: #FFFFFF;
+
+    --border-subtle: #E1E3E1;
+    --border-strong: #C4C7C5;
+
+    --accent-primary: #0B57D0;
+    --accent-primary-hover: #0842A0;
+    --accent-soft: #D3E3FD;
+    --accent-soft-text: #041E49;
+
+    --status-online: #146C2E;
+    --status-online-bg: #E6F4EA;
+    --status-warn: #B06000;
+    --status-warn-bg: #FEF7E0;
+    --status-danger: #B3261E;
+    --status-danger-bg: #FCE8E6;
+
+    --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.06), 0 1px 2px rgba(0, 0, 0, 0.04);
+    --shadow-md: 0 6px 20px rgba(11, 87, 208, 0.08), 0 2px 6px rgba(0, 0, 0, 0.06);
+    --shadow-lg: 0 16px 40px rgba(0, 0, 0, 0.14), 0 4px 12px rgba(0, 0, 0, 0.06);
+}
+
+[data-theme="dark"] {
+    --bg-canvas: #131314;
+    --bg-sidebar: #1E1F20;
+    --bg-surface: #1E1F20;
+    --bg-surface-hover: #282A2C;
+    --bg-surface-active: #333537;
+    --bg-elevated: #282A2C;
+    --bg-capsule: rgba(30, 31, 32, 0.88);
+    --bg-scrim: rgba(0, 0, 0, 0.62);
+
+    --text-primary: #E3E3E3;
+    --text-secondary: #C4C7C5;
+    --text-muted: #8E918F;
+    --text-on-accent: #062E6F;
+
+    --border-subtle: #333537;
+    --border-strong: #444746;
+
+    --accent-primary: #A8C7FA;
+    --accent-primary-hover: #D3E3FD;
+    --accent-soft: #0842A0;
+    --accent-soft-text: #D3E3FD;
+
+    --status-online: #6DD58C;
+    --status-online-bg: rgba(20, 108, 46, 0.28);
+    --status-warn: #FDD663;
+    --status-warn-bg: rgba(176, 96, 0, 0.28);
+    --status-danger: #F2B8B5;
+    --status-danger-bg: rgba(179, 38, 30, 0.32);
+
+    --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.35);
+    --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.45);
+    --shadow-lg: 0 20px 48px rgba(0, 0, 0, 0.65);
+}
+
+:root {
+    --gemini-gradient: linear-gradient(90deg, #4285F4 0%, #9B72CB 52%, #D96570 100%);
+    --gemini-gradient-soft: linear-gradient(135deg, rgba(66, 133, 244, 0.16), rgba(155, 114, 203, 0.16), rgba(217, 101, 112, 0.16));
+    --radius-pill: 999px;
+    --radius-prompt: 28px;
+    --radius-card: 16px;
+    --radius-btn: 12px;
+    --radius-sm: 8px;
+
+    --font-sans: 'Google Sans', 'Segoe UI Variable Display', 'Segoe UI', 'PingFang SC', 'Microsoft YaHei UI', system-ui, -apple-system, sans-serif;
+    --font-mono: 'Cascadia Code', 'JetBrains Mono', 'Consolas', monospace;
+    --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+}

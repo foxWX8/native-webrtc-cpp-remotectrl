@@ -1,0 +1,338 @@
+#include "ConnectionStatsCollector.h"
+
+#include "core/Types.h"
+
+#include <nlohmann/json.hpp>
+
+#include <unordered_map>
+
+namespace remote::rtc {
+namespace {
+
+uint64_t readU64(const nlohmann::json &obj, const char *key)
+{
+    if (!obj.contains(key)) {
+        return 0;
+    }
+    const auto &v = obj[key];
+    if (v.is_number_unsigned()) return v.get<uint64_t>();
+    if (v.is_number_integer()) return v.get<int64_t>() > 0 ? static_cast<uint64_t>(v.get<int64_t>()) : 0;
+    if (v.is_number_float()) return v.get<double>() > 0.0 ? static_cast<uint64_t>(v.get<double>()) : 0;
+    return 0;
+}
+
+int64_t readI64(const nlohmann::json &obj, const char *key, int64_t fallback = -1)
+{
+    if (!obj.contains(key) || !obj[key].is_number()) {
+        return fallback;
+    }
+    return static_cast<int64_t>(obj[key].get<double>());
+}
+
+double readDouble(const nlohmann::json &obj, const char *key, double fallback = -1.0)
+{
+    if (!obj.contains(key) || !obj[key].is_number()) {
+        return fallback;
+    }
+    return obj[key].get<double>();
+}
+
+} // namespace
+
+StatsSample ConnectionStatsCollector::parseReports(
+    const libwebrtc::vector<
+        libwebrtc::scoped_refptr<libwebrtc::MediaRTCStats>> &reports)
+{
+    StatsSample sample;
+    double inboundFps = -1.0;
+    double outboundFps = -1.0;
+    uint64_t inboundBytes = 0;
+    uint64_t outboundBytes = 0;
+    uint64_t inboundFrames = 0;
+    uint64_t outboundFrames = 0;
+    uint64_t bestInboundScore = 0;
+    uint64_t bestOutboundScore = 0;
+    bool bestInboundHasLiveFps = false;
+    bool bestOutboundHasLiveFps = false;
+    bool hasInboundVideoStats = false;
+    bool hasOutboundVideoStats = false;
+    std::unordered_map<std::string, nlohmann::json> candidatesById;
+    nlohmann::json selectedPair;
+    int selectedPairScore = -1;
+
+    for (size_t i = 0; i < reports.size(); ++i) {
+        const auto &report = reports[i];
+        if (!report) {
+            continue;
+        }
+        nlohmann::json obj;
+        try {
+            obj = nlohmann::json::parse(report->ToJson().std_string());
+            if (!obj.is_object()) {
+                continue;
+            }
+        } catch (...) {
+            continue;
+        }
+
+        const std::string type =
+            obj.value("type", report->type().std_string());
+        const std::string kind =
+            obj.value("kind", obj.value("mediaType", std::string{}));
+        const bool video =
+            kind == "video"
+            || (obj.contains("framesDecoded") && obj["framesDecoded"].is_number())
+            || (obj.contains("framesEncoded") && obj["framesEncoded"].is_number());
+
+        if (type == "local-candidate" || type == "remote-candidate") {
+            const std::string id = obj.value("id", report->id().std_string());
+            if (!id.empty()) {
+                candidatesById[id] = std::move(obj);
+            }
+            continue;
+        }
+
+        if (type == "inbound-rtp" && video) {
+            const uint64_t candidateBytes = readU64(obj, "bytesReceived");
+            uint64_t candidateFrames = readU64(obj, "framesDecoded");
+            if (candidateFrames == 0) {
+                candidateFrames = readU64(obj, "framesReceived");
+            }
+            const double candidateFps = readDouble(obj, "framesPerSecond", -1.0);
+            const bool candidateHasLiveFps = candidateFps > 0.0;
+            const uint64_t candidateScore =
+                candidateBytes + candidateFrames * 4096;
+            if (!hasInboundVideoStats
+                || (candidateHasLiveFps && !bestInboundHasLiveFps)
+                || (candidateHasLiveFps == bestInboundHasLiveFps
+                    && candidateScore >= bestInboundScore)) {
+                hasInboundVideoStats = true;
+                bestInboundHasLiveFps = candidateHasLiveFps;
+                bestInboundScore = candidateScore;
+                inboundBytes = candidateBytes;
+                inboundFrames = candidateFrames;
+                inboundFps = candidateFps;
+                sample.packetsReceived = readI64(obj, "packetsReceived", -1);
+                sample.packetsLost = readI64(obj, "packetsLost", -1);
+            }
+        } else if (type == "outbound-rtp" && video) {
+            const uint64_t candidateBytes = readU64(obj, "bytesSent");
+            const uint64_t candidateFrames = readU64(obj, "framesEncoded");
+            const double candidateFps = readDouble(
+                obj, "framesPerSecond",
+                readDouble(obj, "framesEncodedPerSecond", -1.0));
+            const bool candidateHasLiveFps = candidateFps > 0.0;
+            const std::string impl =
+                obj.value("encoderImplementation", std::string{});
+            const uint64_t candidateScore =
+                candidateBytes + candidateFrames * 4096;
+            if (!hasOutboundVideoStats
+                || (candidateHasLiveFps && !bestOutboundHasLiveFps)
+                || (candidateHasLiveFps == bestOutboundHasLiveFps
+                    && candidateScore >= bestOutboundScore)) {
+                hasOutboundVideoStats = true;
+                bestOutboundHasLiveFps = candidateHasLiveFps;
+                bestOutboundScore = candidateScore;
+                outboundBytes = candidateBytes;
+                outboundFrames = candidateFrames;
+                outboundFps = candidateFps;
+                if (!impl.empty()) {
+                    sample.encoderImplementation = impl;
+                }
+            }
+        } else if (type == "candidate-pair") {
+            const int score =
+                obj.value("selected", false)
+                    ? 3
+                    : obj.value("nominated", false)
+                      ? 2
+                      : obj.value("state", std::string{}) == "succeeded"
+                        ? 1
+                        : -1;
+            const double seconds = readDouble(obj, "currentRoundTripTime", -1.0);
+            if (score >= 0 && seconds >= 0.0) {
+                sample.rttMs = seconds * 1000.0;
+            }
+            if (score > selectedPairScore) {
+                selectedPairScore = score;
+                selectedPair = std::move(obj);
+            }
+        } else if (type == "remote-inbound-rtp" && sample.rttMs < 0.0) {
+            const double seconds = readDouble(obj, "roundTripTime", -1.0);
+            if (seconds >= 0.0) {
+                sample.rttMs = seconds * 1000.0;
+            }
+        }
+    }
+
+    if (selectedPair.is_object() && !selectedPair.empty()) {
+        const std::string localId =
+            selectedPair.value("localCandidateId", std::string{});
+        const std::string remoteId =
+            selectedPair.value("remoteCandidateId", std::string{});
+        const nlohmann::json localCand =
+            candidatesById.count(localId) ? candidatesById[localId] : nlohmann::json::object();
+        const nlohmann::json remoteCand =
+            candidatesById.count(remoteId) ? candidatesById[remoteId] : nlohmann::json::object();
+        const std::string localType = localCand.value("candidateType", std::string{});
+        const std::string remoteType = remoteCand.value("candidateType", std::string{});
+        std::string protocol = localCand.value("protocol", std::string{});
+        if (protocol.empty()) {
+            protocol = remoteCand.value("protocol", std::string{});
+        }
+        protocol = remote::core::toUpperAscii(protocol);
+        if (protocol.empty()) {
+            protocol = "ICE";
+        }
+        sample.relayed = (localType == "relay" || remoteType == "relay");
+        const bool publicDirect =
+            localType == "srflx" || localType == "prflx"
+            || remoteType == "srflx" || remoteType == "prflx";
+        sample.route = sample.relayed
+            ? (protocol + " · TURN 中继")
+            : publicDirect
+              ? (protocol + " · STUN 公网直连")
+              : (protocol + " · 局域网直连");
+    }
+
+    sample.mediaBytes = hasInboundVideoStats ? inboundBytes : outboundBytes;
+    sample.mediaFrames = hasInboundVideoStats ? inboundFrames : outboundFrames;
+    sample.fps = inboundFps >= 0.0 ? inboundFps : outboundFps;
+    sample.hasVideoStats = hasInboundVideoStats || hasOutboundVideoStats;
+    return sample;
+}
+
+bool ConnectionStatsCollector::beginRequest(uint64_t &generationOut)
+{
+    if (requestPending_) {
+        return false;
+    }
+    requestPending_ = true;
+    generationOut = generation_;
+    return true;
+}
+
+void ConnectionStatsCollector::completeFailedRequest(uint64_t generation)
+{
+    if (generation_ == generation) {
+        requestPending_ = false;
+    }
+}
+
+bool ConnectionStatsCollector::applySample(
+    uint64_t generation, const StatsSample &sample,
+    int64_t nowMs, StatsUpdateOutcome &outcomeOut)
+{
+    if (generation_ != generation) {
+        return false;
+    }
+    requestPending_ = false;
+    outcomeOut = {};
+
+    if (sample.hasVideoStats) {
+        double bitrateMbps = videoBitrateMbps_;
+        double computedFps = videoFrameRate_;
+        const bool hasActiveBytes = sample.mediaBytes > 0;
+        const bool hasActiveFrames = sample.mediaFrames > 0;
+        const bool hasDirectFps = sample.fps > 0.0;
+
+        if (hasActiveBytes) {
+            if (sample.mediaBytes >= lastBytes_
+                && lastBytes_ > 0
+                && nowMs > lastTimestampMs_) {
+                bitrateMbps =
+                    static_cast<double>(sample.mediaBytes - lastBytes_) * 8.0
+                    / static_cast<double>(nowMs - lastTimestampMs_)
+                    / 1000.0;
+            }
+        }
+        if (hasDirectFps) {
+            computedFps = sample.fps;
+        } else if (hasActiveFrames) {
+            if (sample.mediaFrames >= lastFrames_
+                && lastFrames_ > 0
+                && nowMs > lastTimestampMs_) {
+                computedFps =
+                    static_cast<double>(sample.mediaFrames - lastFrames_)
+                    * 1000.0
+                    / static_cast<double>(nowMs - lastTimestampMs_);
+            }
+        }
+        if (hasActiveBytes || hasActiveFrames) {
+            lastBytes_ = sample.mediaBytes;
+            lastFrames_ = sample.mediaFrames;
+            lastTimestampMs_ = nowMs;
+        }
+        if (computedFps >= 0.0) {
+            videoFrameRate_ = computedFps;
+        }
+        if (bitrateMbps >= 0.0) {
+            videoBitrateMbps_ = bitrateMbps;
+        }
+    }
+
+    roundTripTimeMs_ = sample.rttMs;
+    if (sample.packetsReceived >= 0 && sample.packetsLost >= 0
+        && sample.packetsReceived + sample.packetsLost > 0) {
+        packetLossPercent_ =
+            static_cast<double>(sample.packetsLost) * 100.0
+            / static_cast<double>(sample.packetsReceived + sample.packetsLost);
+    } else {
+        packetLossPercent_ = -1.0;
+    }
+
+    videoEncoderImplementation_ = sample.encoderImplementation;
+    const std::string lowerEnc =
+        remote::core::toLowerAscii(sample.encoderImplementation);
+    hardwareVideoEncodingActive_ =
+        lowerEnc.find("mediafoundation") != std::string::npos
+        || lowerEnc.find("d3d11") != std::string::npos
+        || lowerEnc.find("hardware") != std::string::npos;
+
+    if (!sample.route.empty() && sample.route != connectionRoute_) {
+        connectionRoute_ = sample.route;
+        relayedConnection_ = sample.relayed;
+        outcomeOut.routeChanged = true;
+        outcomeOut.route = sample.route;
+        outcomeOut.relayed = sample.relayed;
+    }
+    return true;
+}
+
+void ConnectionStatsCollector::resetBaselines()
+{
+    ++generation_;
+    requestPending_ = false;
+    lastBytes_ = 0;
+    lastFrames_ = 0;
+    lastTimestampMs_ = 0;
+}
+
+bool ConnectionStatsCollector::resetAll()
+{
+    resetBaselines();
+    const bool hadValues =
+        roundTripTimeMs_ >= 0.0
+        || videoFrameRate_ >= 0.0
+        || videoBitrateMbps_ >= 0.0
+        || packetLossPercent_ >= 0.0
+        || !connectionRoute_.empty()
+        || !videoEncoderImplementation_.empty()
+        || hardwareVideoEncodingActive_;
+    roundTripTimeMs_ = -1.0;
+    videoFrameRate_ = -1.0;
+    videoBitrateMbps_ = -1.0;
+    packetLossPercent_ = -1.0;
+    connectionRoute_.clear();
+    relayedConnection_ = false;
+    videoEncoderImplementation_.clear();
+    hardwareVideoEncodingActive_ = false;
+    return hadValues;
+}
+
+std::string ConnectionStatsCollector::connectionRoute() const
+{
+    return connectionRoute_.empty() ? std::string("等待连接") : connectionRoute_;
+}
+
+} // namespace remote::rtc

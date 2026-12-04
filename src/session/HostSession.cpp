@@ -1,0 +1,423 @@
+#include "HostSession.h"
+
+#include "core/Types.h"
+#include "platform/ClipboardMonitor.h"
+
+namespace remote::session {
+
+HostSession::HostSession(
+    remote::core::EventLoop &loop,
+    remote::core::Logger &logger,
+    libwebrtc::scoped_refptr<libwebrtc::RTCPeerConnectionFactory> factory,
+    remote::media::CapturePipeline &capturePipeline,
+    remote::media::AudioPipeline &audioPipeline,
+    std::string sessionId,
+    std::string remotePeerId,
+    remote::signaling::SessionPermissions permissions,
+    const remote::rtc::IceServerConfig &iceConfig,
+    SessionCallbacks callbacks)
+    : loop_(loop),
+      logger_(logger),
+      factory_(std::move(factory)),
+      capturePipeline_(capturePipeline),
+      audioPipeline_(audioPipeline),
+      sessionId_(std::move(sessionId)),
+      remotePeerId_(std::move(remotePeerId)),
+      permissions_(permissions),
+      iceConfig_(iceConfig),
+      callbacks_(std::move(callbacks)),
+      router_(loop),
+      fileChannel_(router_)
+{
+    router_.setSessionId(sessionId_);
+    router_.setHandlers(
+        [this](const std::string &type, const nlohmann::json &payload) {
+            onJsonMessage(type, payload);
+        },
+        [this](const uint8_t *data, size_t size) {
+            if (permissions_.file) {
+                fileChannel_.handleBinaryPacket(data, size);
+            }
+        },
+        [this](bool ctlReady, bool /*fileReady*/) {
+            if (ctlReady) {
+                sendControlReady();
+                logger_.success("Host", "被控数据通道已建立", remotePeerId_);
+            }
+            if (callbacks_.onStateUpdated) {
+                callbacks_.onStateUpdated();
+            }
+        });
+
+    fileChannel_.setProgressCallback([this](const nlohmann::json &ev) {
+        if (callbacks_.onFileProgress) {
+            callbacks_.onFileProgress(ev);
+        }
+    });
+}
+
+HostSession::~HostSession()
+{
+    stop();
+}
+
+bool HostSession::start()
+{
+    remote::rtc::PeerSessionCallbacks pcCbs;
+    pcCbs.onLocalSdp = callbacks_.onLocalSdp;
+    pcCbs.onLocalIce = callbacks_.onLocalIce;
+    pcCbs.onConnectionState = callbacks_.onConnectionState;
+    pcCbs.onIceState = callbacks_.onIceState;
+    pcCbs.onNegotiationError = callbacks_.onError;
+    pcCbs.onDataChannel = [this](libwebrtc::scoped_refptr<libwebrtc::RTCDataChannel> ch) {
+        router_.attachIncomingChannel(std::move(ch));
+    };
+    pcCbs.onRemoteTrack = [this](libwebrtc::scoped_refptr<libwebrtc::RTCMediaTrack> tr) {
+        if (tr && tr->kind().std_string() == "audio") {
+            audioPipeline_.attachRemoteAudioTrack(tr);
+            if (callbacks_.onStateUpdated) {
+                callbacks_.onStateUpdated();
+            }
+        }
+    };
+
+    // Polite role (Host yields on offer glare via automatic rollback)
+    peer_ = std::make_unique<remote::rtc::PeerSession>(
+        loop_, factory_, /*polite=*/true, iceConfig_, std::move(pcCbs));
+    if (!peer_->initialize()) {
+        return false;
+    }
+
+    if (capturePipeline_.selectedDisplay() < 0) {
+        capturePipeline_.refreshDisplays();
+    }
+    if (capturePipeline_.selectedDisplay() >= 0) {
+        inputInjector_.setTargetDisplay(capturePipeline_.selectedDisplay());
+    }
+
+    audioPipeline_.attachToPeer(factory_, peer_->pc());
+
+    if (permissions_.screen) {
+        std::string captureErr;
+        if (!capturePipeline_.startAndAttach(
+                peer_->pc(),
+                audioPipeline_.capabilities().hardwareH264Available,
+                captureErr)) {
+            logger_.warn("Host", "启动桌面共享失败", captureErr);
+        } else if (audioPipeline_.capabilities().hardwareH264Available) {
+            peer_->preferCodec(libwebrtc::RTCMediaType::VIDEO, "video/H264");
+        }
+    }
+
+    lastSentClipboard_ = remote::platform::ClipboardMonitor::readTextUtf8();
+    return true;
+}
+
+void HostSession::stop()
+{
+    alive_->store(false);
+    inputInjector_.releaseAll();
+    fileChannel_.reset();
+    router_.closeAll();
+    capturePipeline_.stop(peer_ ? peer_->pc() : nullptr);
+    audioPipeline_.detachAll();
+
+    if (peer_) {
+        peer_->close();
+        peer_.reset();
+    }
+    statsCollector_.resetAll();
+}
+
+void HostSession::tick()
+{
+    fileChannel_.pumpOutgoing();
+    const int64_t now = remote::core::nowMs();
+    if (now - lastClipboardCheckMs_ >= 800) {
+        lastClipboardCheckMs_ = now;
+        pollClipboard();
+    }
+    if (now - lastStatsCheckMs_ >= 1000) {
+        lastStatsCheckMs_ = now;
+        pollStats();
+    }
+}
+
+void HostSession::handleRemoteSdp(
+    const std::string &type, const std::string &sdp)
+{
+    if (peer_) {
+        peer_->handleRemoteSdp(type, sdp);
+    }
+}
+
+void HostSession::handleRemoteIce(
+    const std::string &mid, int mlineIndex, const std::string &candidate)
+{
+    if (peer_) {
+        peer_->handleRemoteIce(mid, mlineIndex, candidate);
+    }
+}
+
+void HostSession::triggerIceRestart()
+{
+    if (peer_) {
+        peer_->triggerIceRestart();
+    }
+}
+
+void HostSession::updatePermissions(
+    const remote::signaling::SessionPermissions &permissions)
+{
+    const bool wasInput = permissions_.input;
+    const bool wasScreen = permissions_.screen;
+    permissions_ = permissions;
+
+    if (wasInput && !permissions_.input) {
+        inputInjector_.releaseAll();
+    }
+    if (peer_ && peer_->pc()) {
+        if (!wasScreen && permissions_.screen) {
+            std::string err;
+            capturePipeline_.startAndAttach(
+                peer_->pc(),
+                audioPipeline_.capabilities().hardwareH264Available,
+                err);
+        } else if (wasScreen && !permissions_.screen) {
+            capturePipeline_.stop(peer_->pc());
+        }
+    }
+    sendControlReady();
+}
+
+bool HostSession::switchDisplay(int displayIndex, std::string &errorOut)
+{
+    if (!capturePipeline_.switchLiveDisplay(displayIndex, errorOut)) {
+        return false;
+    }
+    inputInjector_.releaseAll();
+    inputInjector_.setTargetDisplay(displayIndex);
+    ++displayRevision_;
+    sendControlReady();
+    return true;
+}
+
+bool HostSession::applyQualityPreset(const std::string &preset)
+{
+    if (!capturePipeline_.setQualityPreset(preset)) {
+        return false;
+    }
+    if (router_.controlReady()) {
+        router_.sendReliable(
+            "quality.applied", {{"preset", capturePipeline_.qualityPreset()}});
+    }
+    return true;
+}
+
+void HostSession::releaseInjectedInputs()
+{
+    inputInjector_.releaseAll();
+}
+
+bool HostSession::sendChat(const std::string &text)
+{
+    const std::string trimmed = remote::core::trim(text);
+    if (trimmed.empty() || !router_.controlReady()) {
+        return false;
+    }
+    const int64_t ts = remote::core::nowMs();
+    if (!router_.sendReliable("chat.text", {{"text", trimmed}, {"ts", ts}})) {
+        return false;
+    }
+    if (callbacks_.onChatMessage) {
+        callbacks_.onChatMessage({
+            {"sender", "self"},
+            {"peerId", remotePeerId_},
+            {"text", trimmed},
+            {"time", remote::core::formatLocalTime("%H:%M")}
+        });
+    }
+    return true;
+}
+
+bool HostSession::sendFile(
+    const std::string &localPathUtf8, std::string &errorOut)
+{
+    if (!permissions_.file) {
+        errorOut = "当前会话已禁用文件传输";
+        return false;
+    }
+    return fileChannel_.startSendFile(localPathUtf8, errorOut);
+}
+
+nlohmann::json HostSession::statsJson() const
+{
+    const auto geom = capturePipeline_.activeDisplayGeometry();
+    return {
+        {"rttMs", statsCollector_.roundTripTimeMs()},
+        {"fps", statsCollector_.videoFrameRate()},
+        {"bitrateMbps", statsCollector_.videoBitrateMbps()},
+        {"packetLossPercent", statsCollector_.packetLossPercent()},
+        {"route", statsCollector_.connectionRoute()},
+        {"relayed", statsCollector_.relayedConnection()},
+        {"hwEncode", statsCollector_.hardwareVideoEncodingActive()},
+        {"encoder", statsCollector_.videoEncoderImplementation()},
+        {"frameWidth", geom.width},
+        {"frameHeight", geom.height}
+    };
+}
+
+void HostSession::sendControlReady()
+{
+    if (!router_.controlReady()) return;
+    const auto geom = capturePipeline_.activeDisplayGeometry();
+    router_.sendReliable("control.ready", {
+        {"displayRevision", displayRevision_},
+        {"permissions", permissions_.toJson()},
+        {"qualityPreset", capturePipeline_.qualityPreset()},
+        {"displayCount", static_cast<int>(capturePipeline_.displays().size())},
+        {"selectedDisplay", capturePipeline_.selectedDisplay()},
+        {"width", geom.width},
+        {"height", geom.height}
+    });
+}
+
+void HostSession::onJsonMessage(
+    const std::string &type, const nlohmann::json &payload)
+{
+    if (type == "input.pointer_move") {
+        if (!permissions_.input) return;
+        const uint32_t rev = payload.value("displayRevision", 0U);
+        if (rev != 0 && rev != displayRevision_) return;
+        inputInjector_.pointerMove(
+            payload.value("nx", 0.5), payload.value("ny", 0.5));
+        return;
+    }
+
+    if (type == "input.pointer_button") {
+        if (!permissions_.input) return;
+        const uint32_t rev = payload.value("displayRevision", 0U);
+        if (rev != 0 && rev != displayRevision_) return;
+        inputInjector_.pointerButton(
+            payload.value("button", std::string("left")),
+            payload.value("down", false),
+            payload.value("nx", 0.5),
+            payload.value("ny", 0.5));
+        return;
+    }
+
+    if (type == "input.wheel") {
+        if (!permissions_.input) return;
+        const uint32_t rev = payload.value("displayRevision", 0U);
+        if (rev != 0 && rev != displayRevision_) return;
+        inputInjector_.wheel(
+            payload.value("dx", 0), payload.value("dy", 0));
+        return;
+    }
+
+    if (type == "input.key") {
+        if (!permissions_.input) return;
+        inputInjector_.key(
+            payload.value("scanCode", 0U),
+            payload.value("virtualKey", 0U),
+            payload.value("extended", false),
+            payload.value("down", false));
+        return;
+    }
+
+    if (type == "input.release_all") {
+        inputInjector_.releaseAll();
+        return;
+    }
+
+    if (type == "quality.set") {
+        const std::string preset = payload.value("preset", std::string{});
+        if (applyQualityPreset(preset) && callbacks_.onStateUpdated) {
+            callbacks_.onStateUpdated();
+        }
+        return;
+    }
+
+    if (type == "display.select") {
+        if (!permissions_.screen) return;
+        const int idx = payload.value("index", -1);
+        std::string err;
+        if (switchDisplay(idx, err) && callbacks_.onStateUpdated) {
+            callbacks_.onStateUpdated();
+        }
+        return;
+    }
+
+    if (type == "clipboard.text") {
+        if (!permissions_.clipboard) return;
+        const std::string text = payload.value("text", std::string{});
+        if (!text.empty() && text != lastSentClipboard_) {
+            lastInjectedClipboard_ = text;
+            lastSentClipboard_ = text;
+            remote::platform::ClipboardMonitor::writeTextUtf8(text);
+        }
+        return;
+    }
+
+    if (type == "chat.text") {
+        const std::string text = payload.value("text", std::string{});
+        if (!text.empty() && callbacks_.onChatMessage) {
+            callbacks_.onChatMessage({
+                {"sender", "peer"},
+                {"peerId", remotePeerId_},
+                {"text", text},
+                {"time", remote::core::formatLocalTime("%H:%M")}
+            });
+        }
+    }
+}
+
+void HostSession::pollClipboard()
+{
+    if (!router_.controlReady() || !permissions_.clipboard) {
+        return;
+    }
+    const std::string current = remote::platform::ClipboardMonitor::readTextUtf8();
+    if (current.empty() || current.size() > 64 * 1024
+        || current == lastSentClipboard_ || current == lastInjectedClipboard_) {
+        return;
+    }
+    if (router_.sendReliable("clipboard.text", {{"text", current}})) {
+        lastSentClipboard_ = current;
+    }
+}
+
+void HostSession::pollStats()
+{
+    if (!peer_ || !peer_->pc()) return;
+    uint64_t gen = 0;
+    if (!statsCollector_.beginRequest(gen)) return;
+
+    const auto alive = alive_;
+    peer_->pc()->GetStats(
+        [this, alive, gen](
+            const libwebrtc::vector<
+                libwebrtc::scoped_refptr<libwebrtc::MediaRTCStats>> reports) {
+            if (!alive->load()) return;
+            auto sample = remote::rtc::ConnectionStatsCollector::parseReports(reports);
+            loop_.post([this, alive, gen, sample = std::move(sample)]() {
+                if (!alive->load()) return;
+                remote::rtc::StatsUpdateOutcome outcome;
+                if (statsCollector_.applySample(
+                        gen, sample, remote::core::nowMs(), outcome)) {
+                    if (callbacks_.onStatsUpdated) {
+                        callbacks_.onStatsUpdated(statsJson());
+                    }
+                }
+            });
+        },
+        [this, alive, gen](const char *) {
+            loop_.post([this, alive, gen]() {
+                if (alive->load()) {
+                    statsCollector_.completeFailedRequest(gen);
+                }
+            });
+        });
+}
+
+} // namespace remote::session

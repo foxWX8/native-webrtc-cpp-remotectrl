@@ -1,0 +1,37 @@
+/build/
+/dist/
+
+# Local IDE / CMake user files
+*.user
+*.user.*
+CMakeUserPresets.json
+
+# Build artifacts
+*.obj
+*.pdb
+*.ilk
+*.exe
+*.dll
+*.lib
+*.exp
+*.log
+
+# Keep required WebView2 static loader SDK library for out-of-the-box CMake builds
+!third_party/webview2/build/native/x64/WebView2LoaderStatic.lib
+third_party/webview2/runtimes/
+third_party/webview2/tools/
+third_party/webview2/build/native/arm64/
+third_party/webview2/build/native/x86/
+
+# Unrelated workspace scratch assets
+cover_bg/
+patches/
+pixel-platformer/
+actuator_control_flow.svg
+top_bar.svg
+
+# OS / Editor noise
+Thumbs.db
+Desktop.ini
+.vs/
+.vscode/
