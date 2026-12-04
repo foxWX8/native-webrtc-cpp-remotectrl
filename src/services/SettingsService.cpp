@@ -57,6 +57,9 @@ SettingsService::SettingsService(std::string overrideDeviceId)
     signalingSecret_ = store_.getString(
         "signaling.secret",
         remote::core::trim(remote::core::getEnvUtf8("REMOTE_SIGNAL_SECRET")));
+    webBaseUrl_ = store_.getString(
+        "signaling.webBaseUrl",
+        remote::core::trim(remote::core::getEnvUtf8("REMOTE_WEB_BASE_URL")));
 
     iceConfig_.stunUrl = store_.getString(
         "ice.stunUrl",
@@ -171,6 +174,30 @@ void SettingsService::setSignalingSecret(const std::string &secret)
 {
     signalingSecret_ = remote::core::trim(secret);
     store_.setString("signaling.secret", signalingSecret_);
+}
+
+void SettingsService::setWebBaseUrl(const std::string &url)
+{
+    webBaseUrl_ = remote::core::trim(url);
+    while (!webBaseUrl_.empty() && webBaseUrl_.back() == '/') {
+        webBaseUrl_.pop_back();
+    }
+    store_.setString("signaling.webBaseUrl", webBaseUrl_);
+}
+
+std::string SettingsService::buildWebShareUrl(const std::string &accessKey) const
+{
+    std::string base = webBaseUrl_;
+    if (base.empty()) {
+        if (signalingPort_ == 443) {
+            base = "https://" + signalingHost_ + "/rc";
+        } else if (signalingPort_ == 80) {
+            base = "http://" + signalingHost_ + "/rc";
+        } else {
+            base = "http://" + signalingHost_ + ":" + std::to_string(signalingPort_) + "/rc";
+        }
+    }
+    return base + "#id=" + localDeviceId_ + "&key=" + accessKey;
 }
 
 void SettingsService::setIceConfig(
@@ -385,6 +412,7 @@ nlohmann::json SettingsService::toJson() const
         {"effectiveTheme", effectiveTheme()},
         {"signalingHost", signalingHost_},
         {"signalingPort", signalingPort_},
+        {"webBaseUrl", webBaseUrl_},
         {"hasSignalingSecret", !signalingSecret_.empty()},
         {"stunUrl", iceConfig_.stunUrl},
         {"turnUrl", iceConfig_.turnUrl},

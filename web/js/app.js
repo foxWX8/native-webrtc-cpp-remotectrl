@@ -204,6 +204,9 @@ function render(state) {
     if (document.activeElement !== $('input-signal-port')) {
         $('input-signal-port').value = settings.signalingPort || 8001;
     }
+    if ($('input-web-base-url') && document.activeElement !== $('input-web-base-url')) {
+        $('input-web-base-url').value = settings.webBaseUrl || '';
+    }
     if ($('input-signal-secret') && document.activeElement !== $('input-signal-secret')) {
         $('input-signal-secret').placeholder = settings.hasSignalingSecret
             ? '已保存密钥（输入新值覆盖）'
@@ -528,6 +531,13 @@ function bindEvents() {
     };
     $('btn-copy-id').addEventListener('click', copyId);
     $('btn-home-copy-id').addEventListener('click', copyId);
+    $('btn-home-web-link')?.addEventListener('click', () => {
+        rpc.call('session.createWebLink')
+            .then((res) => {
+                showToast(`已复制浏览器远控链接 (${res.expiresMinutes}分钟内有效): ${res.url}`);
+            })
+            .catch((err) => showToast(err.message));
+    });
     $('btn-home-host-cfg').addEventListener('click', () => switchView('host'));
 
     // Home Connect Form
@@ -636,7 +646,11 @@ function bindEvents() {
     $('btn-reconnect-signal').addEventListener('click', () => {
         const host = $('input-signal-host').value.trim() || '127.0.0.1';
         const port = Number($('input-signal-port').value) || 8001;
-        const payload = { signalingHost: host, signalingPort: port };
+        const payload = {
+            signalingHost: host,
+            signalingPort: port,
+            webBaseUrl: $('input-web-base-url')?.value.trim() || ''
+        };
         const secretVal = $('input-signal-secret')?.value || '';
         if (secretVal.length > 0) {
             payload.signalingSecret = secretVal;

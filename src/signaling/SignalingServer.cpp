@@ -1,4 +1,5 @@
 #include "SignalingServer.h"
+#include "signaling/WebPortalHtml.h"
 
 #include <boost/asio/bind_executor.hpp>
 #include <boost/asio/dispatch.hpp>
@@ -222,27 +223,39 @@ public:
                         if (websocket::is_upgrade(*self->httpReq_)) {
                             self->upgradeToWebSocket();
                         } else {
-                            self->serveHttpHealthProbe();
+                            self->serveHttpRequest();
                         }
                     }));
         }
 
-        void serveHttpHealthProbe()
+        void serveHttpRequest()
         {
-            const nlohmann::json health = {
-                {"status", "ok"},
-                {"protocol", kProtocolVersion},
-                {"ioBackend", SignalingServer::ioBackendName()},
-                {"workerThreads", server_->workers_.size()},
-                {"activeConnections", server_->activeConnections_.load(std::memory_order_relaxed)},
-                {"registeredUsers", server_->registeredUsers_.load(std::memory_order_relaxed)}
-            };
+            const std::string target(httpReq_->target());
+            const bool isHealth =
+                (target == "/health" || target.rfind("/health?", 0) == 0
+                 || target == "/metrics");
+
             auto res = std::make_shared<http::response<http::string_body>>(
                 http::status::ok, httpReq_->version());
             res->set(http::field::server, "RemoteCtrl-BoostBeast-v2");
-            res->set(http::field::content_type, "application/json; charset=utf-8");
             res->keep_alive(false);
-            res->body() = health.dump();
+
+            if (isHealth) {
+                const nlohmann::json health = {
+                    {"status", "ok"},
+                    {"protocol", kProtocolVersion},
+                    {"ioBackend", SignalingServer::ioBackendName()},
+                    {"workerThreads", server_->workers_.size()},
+                    {"activeConnections", server_->activeConnections_.load(std::memory_order_relaxed)},
+                    {"registeredUsers", server_->registeredUsers_.load(std::memory_order_relaxed)}
+                };
+                res->set(http::field::content_type, "application/json; charset=utf-8");
+                res->body() = health.dump();
+            } else {
+                res->set(http::field::content_type, "text/html; charset=utf-8");
+                res->set(http::field::cache_control, "no-store");
+                res->body() = std::string(kWebPortalHtml);
+            }
             res->prepare_payload();
 
             auto self = shared_from_this();
@@ -1044,13 +1057,28 @@ public:
             notifyPresenceChange(inv->calleeId, true, "busy");
 
             const nlohmann::json perms = msg.value("permissions", nlohmann::json::object());
+            nlohmann::json iceServers = nlohmann::json::array();
+            if (!options_.stunUrl.empty()) {
+                iceServers.push_back({{"urls", options_.stunUrl}});
+            } else {
+                iceServers.push_back({{"urls", "stun:stun.l.google.com:19302"}});
+            }
+            if (!options_.turnUrl.empty() && !options_.turnUsername.empty()) {
+                iceServers.push_back({
+                    {"urls", options_.turnUrl},
+                    {"username", options_.turnUsername},
+                    {"credential", options_.turnPassword}
+                });
+            }
+
             callerSess->enqueueJson({
                 {"v", kProtocolVersion},
                 {"type", "session.accepted"},
                 {"inviteId", inviteId},
                 {"sessionId", sessionId},
                 {"peerId", inv->calleeId},
-                {"permissions", perms}
+                {"permissions", perms},
+                {"iceServers", iceServers}
             });
             sender->enqueueJson({
                 {"v", kProtocolVersion},
@@ -1058,7 +1086,8 @@ public:
                 {"inviteId", inviteId},
                 {"sessionId", sessionId},
                 {"peerId", inv->callerId},
-                {"permissions", perms}
+                {"permissions", perms},
+                {"iceServers", std::move(iceServers)}
             });
             return;
         }

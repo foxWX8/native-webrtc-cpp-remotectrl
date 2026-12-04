@@ -1,4 +1,5 @@
 #include "RpcBridge.h"
+#include "platform/ClipboardMonitor.h"
 
 #include <stdexcept>
 
@@ -154,6 +155,14 @@ nlohmann::json RpcBridge::dispatchMethod(
         return {{"ok", true}};
     }
 
+    if (method == "session.createWebLink") {
+        const std::string key = consent_.generateWebAccessKey(30 * 60 * 1000);
+        const std::string url = settings_.buildWebShareUrl(key);
+        remote::platform::ClipboardMonitor::writeTextUtf8(url);
+        logger_.success("WebLink", "已生成 30 分钟网页远控分享链接", url);
+        return {{"url", url}, {"expiresMinutes", 30}};
+    }
+
     if (method == "consent.respond") {
         const bool ok = sessions_.respondConsent(
             params.value("inviteId", std::string{}),
@@ -273,6 +282,9 @@ nlohmann::json RpcBridge::dispatchMethod(
         }
         if (params.contains("signalingSecret")) {
             settings_.setSignalingSecret(params.value("signalingSecret", std::string{}));
+        }
+        if (params.contains("webBaseUrl")) {
+            settings_.setWebBaseUrl(params.value("webBaseUrl", std::string{}));
         }
         if (params.contains("stunUrl") || params.contains("turnUrl")
             || params.contains("turnUsername") || params.contains("turnPassword")) {

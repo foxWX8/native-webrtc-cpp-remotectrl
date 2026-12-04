@@ -48,6 +48,10 @@ public:
     const std::string &signalingSecret() const noexcept { return signalingSecret_; }
     void setSignalingSecret(const std::string &secret);
 
+    const std::string &webBaseUrl() const noexcept { return webBaseUrl_; }
+    void setWebBaseUrl(const std::string &url);
+    std::string buildWebShareUrl(const std::string &accessKey) const;
+
     const remote::rtc::IceServerConfig &iceConfig() const noexcept { return iceConfig_; }
     void setIceConfig(
         const std::string &stunUrl,
@@ -93,6 +97,7 @@ private:
     std::string signalingHost_ = "127.0.0.1";
     int signalingPort_ = 8001;
     std::string signalingSecret_;
+    std::string webBaseUrl_;
     remote::rtc::IceServerConfig iceConfig_;
     std::string defaultQuality_ = "2k30";
     bool allowInputDefault_ = true;

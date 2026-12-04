@@ -12,6 +12,7 @@ export const store = {
             effectiveTheme: 'light',
             signalingHost: '127.0.0.1',
             signalingPort: 8001,
+            webBaseUrl: '',
             hasSignalingSecret: false,
             stunUrl: 'stun:stun.l.google.com:19302',
             turnUrl: '',

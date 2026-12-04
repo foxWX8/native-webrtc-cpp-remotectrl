@@ -53,7 +53,11 @@ public:
         const std::string &inviteId,
         const std::string &callerId,
         const std::string &controllerName,
-        const remote::signaling::SessionPermissions &requested);
+        const remote::signaling::SessionPermissions &requested,
+        const std::string &accessKey = {});
+
+    std::string generateWebAccessKey(int64_t ttlMs = 30 * 60 * 1000);
+    bool verifyWebAccessKey(const std::string &candidate) const;
 
     bool respond(
         const std::string &inviteId,
@@ -71,6 +75,8 @@ private:
     DecisionCallback onDecision_;
     std::optional<PendingConsentRequest> pending_;
     remote::core::EventLoop::TaskId timeoutTimer_ = 0;
+    std::string webAccessKey_;
+    int64_t webAccessExpiresAtMs_ = 0;
 };
 
 } // namespace remote::services

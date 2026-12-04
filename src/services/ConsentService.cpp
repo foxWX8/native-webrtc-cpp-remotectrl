@@ -1,4 +1,5 @@
 #include "ConsentService.h"
+#include "signaling/PortableCrypto.h"
 
 namespace remote::services {
 
@@ -19,7 +20,8 @@ void ConsentService::requestConsent(
     const std::string &inviteId,
     const std::string &callerId,
     const std::string &controllerName,
-    const remote::signaling::SessionPermissions &requested)
+    const remote::signaling::SessionPermissions &requested,
+    const std::string &accessKey)
 {
     cancelPending();
 
@@ -28,8 +30,17 @@ void ConsentService::requestConsent(
     effective.clipboard =
         effective.clipboard && settings_.allowClipboardByDefault();
 
-    // Auto-approve if caller is in trusted whitelist or unattended mode is on
-    if (settings_.unattendedAutoAccept() || settings_.isTrustedDevice(callerId)) {
+    // If caller presented a valid temporary web share link key, grant session (including input if default or web link!)
+    const bool validWebKey = verifyWebAccessKey(accessKey);
+    if (validWebKey) {
+        effective.screen = true;
+        effective.input = requested.input;
+        effective.clipboard = requested.clipboard;
+        effective.file = requested.file;
+    }
+
+    // Auto-approve if valid web share link key, trusted whitelist, or unattended mode
+    if (validWebKey || settings_.unattendedAutoAccept() || settings_.isTrustedDevice(callerId)) {
         if (onDecision_) {
             onDecision_(true, inviteId, callerId, effective, {});
         }
@@ -107,6 +118,26 @@ void ConsentService::cancelPending()
 nlohmann::json ConsentService::pendingJson() const
 {
     return pending_ ? pending_->toJson() : nlohmann::json(nullptr);
+}
+
+std::string ConsentService::generateWebAccessKey(int64_t ttlMs)
+{
+    std::string raw = remote::signaling::portable::generateUuidV4();
+    raw.erase(std::remove(raw.begin(), raw.end(), '-'), raw.end());
+    webAccessKey_ = raw.substr(0, 12);
+    webAccessExpiresAtMs_ = remote::core::nowMs() + ttlMs;
+    return webAccessKey_;
+}
+
+bool ConsentService::verifyWebAccessKey(const std::string &candidate) const
+{
+    if (candidate.empty() || webAccessKey_.empty()) {
+        return false;
+    }
+    if (remote::core::nowMs() > webAccessExpiresAtMs_) {
+        return false;
+    }
+    return remote::signaling::portable::constantTimeEquals(candidate, webAccessKey_);
 }
 
 } // namespace remote::services

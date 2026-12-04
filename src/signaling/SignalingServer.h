@@ -26,6 +26,10 @@ struct SignalingServerOptions
     // of O(W) targeted subscription (watchPeers / presence.subscribe).
     size_t autoBroadcastThreshold = 128;
     std::string secretKey;
+    std::string stunUrl;
+    std::string turnUrl;
+    std::string turnUsername;
+    std::string turnPassword;
 };
 
 // High-Concurrency Cross-Platform Signaling Server powered by Boost.Asio + Boost.Beast:

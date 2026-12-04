@@ -43,6 +43,10 @@ int main(int argc, char *argv[])
     size_t threads = 0;
     size_t maxConns = 100'000;
     std::string secret = readEnv("REMOTE_SIGNAL_SECRET");
+    std::string stunUrl = readEnv("REMOTE_STUN_URL");
+    std::string turnUrl = readEnv("REMOTE_TURN_URL");
+    std::string turnUser = readEnv("REMOTE_TURN_USERNAME");
+    std::string turnPass = readEnv("REMOTE_TURN_PASSWORD");
 
     int positionalIdx = 0;
     for (int i = 1; i < argc; ++i) {
@@ -63,6 +67,14 @@ int main(int argc, char *argv[])
             maxConns = static_cast<size_t>(std::stoull(argv[++i]));
         } else if ((arg == "--secret" || arg == "-s") && i + 1 < argc) {
             secret = argv[++i];
+        } else if (arg == "--stun-url" && i + 1 < argc) {
+            stunUrl = argv[++i];
+        } else if (arg == "--turn-url" && i + 1 < argc) {
+            turnUrl = argv[++i];
+        } else if (arg == "--turn-user" && i + 1 < argc) {
+            turnUser = argv[++i];
+        } else if (arg == "--turn-pass" && i + 1 < argc) {
+            turnPass = argv[++i];
         } else if (!arg.empty() && arg[0] != '-') {
             if (positionalIdx == 0) {
                 host = arg;
@@ -83,6 +95,10 @@ int main(int argc, char *argv[])
     options.workerThreads = threads;
     options.maxActiveConnections = maxConns;
     options.secretKey = secret;
+    options.stunUrl = stunUrl;
+    options.turnUrl = turnUrl;
+    options.turnUsername = turnUser;
+    options.turnPassword = turnPass;
 
     remote::signaling::SignalingServer server(options);
     if (!server.listen(host, port)) {

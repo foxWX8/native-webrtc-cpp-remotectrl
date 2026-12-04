@@ -43,6 +43,7 @@ target_include_directories(nlohmann_json INTERFACE
 add_executable(remote_signaling_server
     src/signaling/PortableCrypto.h
     src/signaling/Protocol.h
+    src/signaling/WebPortalHtml.h
     src/signaling/SignalingServer.cpp
     src/signaling/SignalingServer.h
     tools/signaling_server/main.cpp

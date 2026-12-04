@@ -134,6 +134,7 @@
                                 <div class="prompt-chips">
                                     <select id="home-quality-select" class="chip-select" title="默认编码画质"></select>
                                     <button type="button" id="btn-home-copy-id" class="chip-btn">复制本机 ID</button>
+                                    <button type="button" id="btn-home-web-link" class="chip-btn" title="生成免安装的浏览器直连远控链接（30分钟有效）">生成网页远控链接</button>
                                     <button type="button" id="btn-home-host-cfg" class="chip-btn">受控权限</button>
                                 </div>
                                 <button type="submit" id="btn-connect-submit" class="connect-fab">
@@ -319,6 +320,15 @@
                                     <input id="input-signal-host" class="field-input" type="text" style="width:160px;" placeholder="例如 127.0.0.1 或域名">
                                     <input id="input-signal-port" class="field-input" type="number" style="width:82px;" placeholder="8001">
                                     <button type="button" id="btn-reconnect-signal" class="btn-primary">保存并连接</button>
+                                </div>
+                            </div>
+                            <div class="setting-row">
+                                <div>
+                                    <div style="font-weight:500;">网页远控入口地址（可选）</div>
+                                    <div class="card-subtitle">若配置了 Nginx 域名反代，可填写如 https://your-domain.com/rc（留空则按信令地址自动拼接）</div>
+                                </div>
+                                <div style="display:flex;gap:8px;align-items:center;">
+                                    <input id="input-web-base-url" class="field-input" type="text" style="width:248px;" placeholder="留空自动使用 http://信令地址:端口/rc">
                                 </div>
                             </div>
                             <div class="setting-row">

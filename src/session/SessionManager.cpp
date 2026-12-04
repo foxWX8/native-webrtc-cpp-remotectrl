@@ -452,6 +452,7 @@ void SessionManager::onSignalingMessage(const nlohmann::json &message)
 
         const std::string inviteId = message.value("inviteId", std::string{});
         const std::string ctrlName = message.value("controllerName", fromId);
+        const std::string accessKey = message.value("accessKey", std::string{});
         if (!ctrlName.empty() && ctrlName != fromId) {
             settings_.learnPeerDeviceName(fromId, ctrlName);
         }
@@ -460,8 +461,8 @@ void SessionManager::onSignalingMessage(const nlohmann::json &message)
             const auto p =
                 remote::signaling::SessionPermissions::fromJson(message["permissions"]);
             req.screen = p.screen;
-            req.input = p.input && settings_.allowInputByDefault();
-            req.clipboard = p.clipboard && settings_.allowClipboardByDefault();
+            req.input = p.input;
+            req.clipboard = p.clipboard;
             req.file = p.file;
         }
 
@@ -470,7 +471,7 @@ void SessionManager::onSignalingMessage(const nlohmann::json &message)
         role_ = SessionRole::Host;
         legacyV1Mode_ = false;
         stateMachine_.apply(SessionEvent::ReceiveInvite, ctrlName + " 请求远程控制此电脑");
-        consent_.requestConsent(inviteId, fromId, ctrlName, req);
+        consent_.requestConsent(inviteId, fromId, ctrlName, req, accessKey);
         return;
     }
 
