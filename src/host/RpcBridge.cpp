@@ -299,11 +299,28 @@ nlohmann::json RpcBridge::dispatchMethod(
         if (params.contains("defaultQuality")) {
             sessions_.setQualityPreset(params.value("defaultQuality", settings_.defaultQuality()));
         }
-        if (params.contains("allowInputDefault")) {
-            settings_.setAllowInputByDefault(params.value("allowInputDefault", true));
+        bool hostPermsUpdated = false;
+        if (params.contains("allowInputByDefault") || params.contains("allowInputDefault")) {
+            const bool val = params.contains("allowInputByDefault")
+                ? params.value("allowInputByDefault", true)
+                : params.value("allowInputDefault", true);
+            settings_.setAllowInputByDefault(val);
+            hostPermsUpdated = true;
         }
-        if (params.contains("allowClipboardDefault")) {
-            settings_.setAllowClipboardByDefault(params.value("allowClipboardDefault", true));
+        if (params.contains("allowClipboardByDefault") || params.contains("allowClipboardDefault")) {
+            const bool val = params.contains("allowClipboardByDefault")
+                ? params.value("allowClipboardByDefault", true)
+                : params.value("allowClipboardDefault", true);
+            settings_.setAllowClipboardByDefault(val);
+            hostPermsUpdated = true;
+        }
+        if (hostPermsUpdated) {
+            remote::signaling::SessionPermissions perms;
+            perms.screen = true;
+            perms.input = settings_.allowInputByDefault();
+            perms.clipboard = settings_.allowClipboardByDefault();
+            perms.file = true;
+            sessions_.setHostPermissions(perms);
         }
         if (params.contains("unattendedAutoAccept")) {
             settings_.setUnattendedAutoAccept(params.value("unattendedAutoAccept", false));

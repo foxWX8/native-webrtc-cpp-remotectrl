@@ -1,6 +1,7 @@
 #include "AppShell.h"
 
 #include "platform/WindowsBackdrop.h"
+#include "resource.h"
 
 #include <commdlg.h>
 #include <shellapi.h>
@@ -47,13 +48,31 @@ bool AppShell::createAndShow(HINSTANCE instance, int cmdShow)
 {
     instance_ = instance;
 
+    HICON bigIcon = static_cast<HICON>(LoadImageW(
+        instance_,
+        MAKEINTRESOURCEW(IDI_APP_ICON),
+        IMAGE_ICON,
+        GetSystemMetrics(SM_CXICON),
+        GetSystemMetrics(SM_CYICON),
+        LR_DEFAULTCOLOR));
+    HICON smallIcon = static_cast<HICON>(LoadImageW(
+        instance_,
+        MAKEINTRESOURCEW(IDI_APP_ICON),
+        IMAGE_ICON,
+        GetSystemMetrics(SM_CXSMICON),
+        GetSystemMetrics(SM_CYSMICON),
+        LR_DEFAULTCOLOR));
+    if (!bigIcon) bigIcon = LoadIconW(nullptr, IDI_APPLICATION);
+    if (!smallIcon) smallIcon = bigIcon;
+
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
     wc.style = CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS;
     wc.lpfnWndProc = &AppShell::wndProcThunk;
     wc.hInstance = instance_;
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    wc.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+    wc.hIcon = bigIcon;
+    wc.hIconSm = smallIcon;
     wc.hbrBackground = CreateSolidBrush(
         settings_.effectiveTheme() == "dark" ? RGB(19, 19, 20) : RGB(255, 255, 255));
     wc.lpszClassName = kWindowClassName;
@@ -79,6 +98,9 @@ bool AppShell::createAndShow(HINSTANCE instance, int cmdShow)
     if (!hwnd_) {
         return false;
     }
+
+    SendMessageW(hwnd_, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(bigIcon));
+    SendMessageW(hwnd_, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(smallIcon));
 
     loop_.attachWindow(hwnd_);
     remote::platform::applyGeminiWindowStyle(

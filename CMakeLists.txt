@@ -179,6 +179,11 @@ if(WIN32)
         src/host/RpcBridge.h
         src/host/WebViewHost.cpp
         src/host/WebViewHost.h
+        resources/app.rc
+    )
+
+    target_include_directories(RemoteCtrl_rtc PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/resources"
     )
 
     target_link_libraries(RemoteCtrl_rtc PRIVATE

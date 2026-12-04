@@ -421,6 +421,8 @@ nlohmann::json SettingsService::toJson() const
         {"defaultQuality", defaultQuality_},
         {"allowInputByDefault", allowInputDefault_},
         {"allowClipboardByDefault", allowClipboardDefault_},
+        {"allowInputDefault", allowInputDefault_},
+        {"allowClipboardDefault", allowClipboardDefault_},
         {"unattendedAutoAccept", unattendedAutoAccept_},
         {"trustedDevices", std::move(trustedArr)},
         {"recentPeers", std::move(recentArr)},

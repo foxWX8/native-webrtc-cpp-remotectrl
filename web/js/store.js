@@ -19,6 +19,8 @@ export const store = {
             turnUsername: '',
             hasTurnPassword: false,
             defaultQuality: '2k30',
+            allowInputByDefault: true,
+            allowClipboardByDefault: true,
             allowInputDefault: true,
             allowClipboardDefault: true,
             unattendedAutoAccept: false,

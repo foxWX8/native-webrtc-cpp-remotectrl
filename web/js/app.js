@@ -424,8 +424,10 @@ function render(state) {
     $('btn-capsule-fullscreen').textContent = state.window.fullscreen ? '退出全屏' : '全屏';
 
     // 9. Host & Settings Switches
-    $('chk-default-input').checked = !!settings.allowInputDefault;
-    $('chk-default-clipboard').checked = !!settings.allowClipboardDefault;
+    const allowInput = settings.allowInputByDefault ?? settings.allowInputDefault ?? true;
+    const allowClipboard = settings.allowClipboardByDefault ?? settings.allowClipboardDefault ?? true;
+    $('chk-default-input').checked = !!allowInput;
+    $('chk-default-clipboard').checked = !!allowClipboard;
     $('chk-unattended').checked = !!settings.unattendedAutoAccept;
     $('chk-smooth-scaling').checked = !!session.smoothScaling;
 
@@ -607,13 +609,33 @@ function bindEvents() {
 
     // Host & Settings View Controls
     $('chk-default-input').addEventListener('change', (e) => {
-        rpc.call('settings.update', { allowInputDefault: e.target.checked });
+        const checked = e.target.checked;
+        store.update((s) => {
+            s.settings.allowInputByDefault = checked;
+            s.settings.allowInputDefault = checked;
+        });
+        rpc.call('settings.update', { allowInputByDefault: checked, allowInputDefault: checked })
+            .then(() => showToast(checked ? '已开启默认远端键鼠操作' : '已关闭默认远端键鼠操作（仅允许观看画面）'))
+            .catch((err) => showToast(err.message));
     });
     $('chk-default-clipboard').addEventListener('change', (e) => {
-        rpc.call('settings.update', { allowClipboardDefault: e.target.checked });
+        const checked = e.target.checked;
+        store.update((s) => {
+            s.settings.allowClipboardByDefault = checked;
+            s.settings.allowClipboardDefault = checked;
+        });
+        rpc.call('settings.update', { allowClipboardByDefault: checked, allowClipboardDefault: checked })
+            .then(() => showToast(checked ? '已开启默认双向剪贴板同步' : '已关闭默认双向剪贴板同步'))
+            .catch((err) => showToast(err.message));
     });
     $('chk-unattended').addEventListener('change', (e) => {
-        rpc.call('settings.update', { unattendedAutoAccept: e.target.checked });
+        const checked = e.target.checked;
+        store.update((s) => {
+            s.settings.unattendedAutoAccept = checked;
+        });
+        rpc.call('settings.update', { unattendedAutoAccept: checked })
+            .then(() => showToast(checked ? '已开启无人值守自动接受连接' : '已关闭无人值守（恢复 30 秒交互确认）'))
+            .catch((err) => showToast(err.message));
     });
     $('host-default-display').addEventListener('change', (e) => {
         rpc.call('session.selectDisplay', { index: Number(e.target.value) }).catch((err) => showToast(err.message));
