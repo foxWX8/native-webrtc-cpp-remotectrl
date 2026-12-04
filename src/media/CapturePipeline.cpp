@@ -162,8 +162,19 @@ bool CapturePipeline::setQualityPreset(const std::string &preset)
     if (!CaptureQualityCatalog::contains(normalized)) {
         return false;
     }
+    const int prevFps = CaptureQualityCatalog::profile(qualityPreset_).fps;
+    const int nextFps = CaptureQualityCatalog::profile(normalized).fps;
     qualityPreset_ = normalized;
+
     if (capturing_) {
+        if (prevFps != nextFps && selectedDisplay_ >= 0) {
+            // RTCDesktopCapturer locks its capture timer interval at Start(fps) time.
+            // Hot-swap the live desktop capturer & track so 30 <-> 60 fps takes effect immediately.
+            std::string err;
+            if (switchLiveDisplay(selectedDisplay_, err)) {
+                return true;
+            }
+        }
         applyEncodingProfile();
     }
     return true;
@@ -303,7 +314,9 @@ void CapturePipeline::applyEncodingProfile()
     }
     params->set_encodings(encodings);
     params->SetDegradationPreference(
-        libwebrtc::RTCDegradationPreference::MAINTAIN_RESOLUTION);
+        profile.fps >= 60
+            ? libwebrtc::RTCDegradationPreference::MAINTAIN_FRAMERATE
+            : libwebrtc::RTCDegradationPreference::MAINTAIN_RESOLUTION);
     sender_->set_parameters(params);
 }
 

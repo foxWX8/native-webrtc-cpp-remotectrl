@@ -647,6 +647,7 @@ html, body {
             }
         } else if (env.type === 'quality.applied' && p.preset) {
             $('sel-quality').value = p.preset;
+            toast(`远端画质与帧率已切换为 ${p.preset.toUpperCase()}`);
         } else if (env.type === 'chat.text' && p.text) {
             appendChat(p.text, false);
         } else if (env.type === 'clipboard.text' && p.text) {
