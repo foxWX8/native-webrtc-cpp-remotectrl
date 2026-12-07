@@ -1,8 +1,8 @@
 # RemoteCtrl — 纯 C++20 原生 WebRTC 远程桌面系统
 
-一套**完全不依赖 Qt** 的高性能 Windows 远程桌面控制客户端与跨平台高并发 WebSocket 信令服务端，专为低延迟远程办公与**远程视频剪辑**场景打造。
+一套高性能 Windows 远程桌面控制客户端与跨平台高并发 WebSocket 信令服务端，专为低延迟远程办公与**远程视频剪辑**场景打造。
 
-- **原生 Windows 客户端 (`RemoteCtrl_rtc.exe`)**：100% 纯 `C++20` + `Win32` + `DirectComposition` + `D3D11` + `WebView2` + `libwebrtc` 打造，**零 Qt / 零第三方桌面框架依赖**；采用 Google Gemini 风格界面（支持浅色 / 深色 / 跟随系统主题），内置多分辨率高清应用图标与 D3D11 60fps 硬件合成零遮挡悬浮控制栏。
+- **原生 Windows 客户端 (`RemoteCtrl_rtc.exe`)**：100% 纯 `C++20` + `Win32` + `DirectComposition` + `D3D11` + `WebView2` + `libwebrtc` 打造，** 零第三方桌面框架依赖**；采用 Google Gemini 风格界面（支持浅色 / 深色 / 跟随系统主题），内置多分辨率高清应用图标与 D3D11 60fps 硬件合成零遮挡悬浮控制栏。
 - **跨平台高并发服务端 (`remote_signaling_server`)**：基于 `Boost.Asio` + `Boost.Beast` 实现标准 **RFC 6455 WebSocket (`ws://`)** 与免安装浏览器远控入口（`/rc`），在 Windows 自动启用 **IOCP**、在 Linux 自动启用 **`epoll`** 多核 Worker 线程池与 64 路缓存行对齐分片表，轻松支撑高并发长连接。
 
 ---
