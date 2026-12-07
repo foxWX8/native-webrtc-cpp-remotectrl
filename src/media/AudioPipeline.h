@@ -1,5 +1,6 @@
 #pragma once
 
+#include "platform/WasapiAudioPlayout.h"
 #include "rtc_audio_device.h"
 #include "rtc_audio_source.h"
 #include "rtc_audio_track.h"
@@ -7,7 +8,9 @@
 #include "rtc_peerconnection.h"
 #include "rtc_peerconnection_factory.h"
 
+#include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -36,6 +39,12 @@ public:
     void detectCapabilities(
         const libwebrtc::scoped_refptr<libwebrtc::RTCPeerConnectionFactory> &factory);
     const MediaCapabilities &capabilities() const noexcept { return caps_; }
+
+    using OutgoingAudioPacketCallback =
+        std::function<void(std::vector<uint8_t> packet)>;
+
+    void setOutgoingAudioPacketCallback(OutgoingAudioPacketCallback cb);
+    void handleIncomingSystemAudio(const uint8_t *data, size_t size);
 
     bool setSourceMode(const std::string &mode); // "off", "microphone", "system", "both"
     const std::string &sourceMode() const noexcept { return sourceMode_; }
@@ -73,10 +82,10 @@ private:
     libwebrtc::scoped_refptr<libwebrtc::RTCAudioTrack> micTrack_;
     libwebrtc::scoped_refptr<libwebrtc::RTCRtpSender> micSender_;
 
-    libwebrtc::scoped_refptr<libwebrtc::RTCAudioSource> sysSource_;
-    libwebrtc::scoped_refptr<libwebrtc::RTCAudioTrack> sysTrack_;
-    libwebrtc::scoped_refptr<libwebrtc::RTCRtpSender> sysSender_;
     std::unique_ptr<WasapiLoopbackCapture> loopback_;
+    remote::platform::WasapiAudioPlayout playout_;
+    std::mutex packetCbMutex_;
+    OutgoingAudioPacketCallback onOutgoingPacket_;
 
     std::vector<libwebrtc::scoped_refptr<libwebrtc::RTCAudioTrack>> remoteTracks_;
 };

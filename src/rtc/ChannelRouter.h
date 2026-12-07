@@ -39,6 +39,10 @@ public:
         JsonMessageHandler onJsonMessage,
         BinaryMessageHandler onBinaryMessage,
         StateChangedHandler onStateChanged);
+    void setAudioBinaryHandler(BinaryMessageHandler onAudioBinary)
+    {
+        onAudioBinary_ = std::move(onAudioBinary);
+    }
 
     bool createCallerChannels(
         const libwebrtc::scoped_refptr<libwebrtc::RTCPeerConnection> &pc);
@@ -49,13 +53,14 @@ public:
     bool sendReliable(const std::string &type, const nlohmann::json &payload);
     bool sendRealtime(const std::string &type, const nlohmann::json &payload);
     bool sendFileBinary(const uint8_t *data, size_t size);
+    bool sendAudioBinary(const uint8_t *data, size_t size);
 
     bool controlReady() const noexcept { return controlReady_; }
     bool fileReady() const noexcept { return fileReady_; }
     uint64_t fileBufferedAmount() const;
 
 private:
-    enum class Slot { Ctl, Rt, File };
+    enum class Slot { Ctl, Rt, File, Audio };
 
     class ObserverAdapter;
 
@@ -79,16 +84,19 @@ private:
     libwebrtc::scoped_refptr<libwebrtc::RTCDataChannel> ctlChannel_;
     libwebrtc::scoped_refptr<libwebrtc::RTCDataChannel> rtChannel_;
     libwebrtc::scoped_refptr<libwebrtc::RTCDataChannel> fileChannel_;
+    libwebrtc::scoped_refptr<libwebrtc::RTCDataChannel> audioChannel_;
 
     std::unique_ptr<ObserverAdapter> ctlObs_;
     std::unique_ptr<ObserverAdapter> rtObs_;
     std::unique_ptr<ObserverAdapter> fileObs_;
+    std::unique_ptr<ObserverAdapter> audioObs_;
 
     bool controlReady_ = false;
     bool fileReady_ = false;
 
     JsonMessageHandler onJsonMessage_;
     BinaryMessageHandler onBinaryMessage_;
+    BinaryMessageHandler onAudioBinary_;
     StateChangedHandler onStateChanged_;
 };
 

@@ -1,6 +1,7 @@
 #include "AudioPipeline.h"
 
 #include "core/Types.h"
+#include "platform/AudioCodec.h"
 #include "platform/WasapiLoopbackCapture.h"
 
 #include <mfapi.h>
@@ -86,6 +87,22 @@ void AudioPipeline::detectCapabilities(
     caps_.hardwareH265Available = h265Codec && checkHardwareEncoder(MFVideoFormat_HEVC);
 }
 
+void AudioPipeline::setOutgoingAudioPacketCallback(OutgoingAudioPacketCallback cb)
+{
+    std::lock_guard lock(packetCbMutex_);
+    onOutgoingPacket_ = std::move(cb);
+}
+
+void AudioPipeline::handleIncomingSystemAudio(const uint8_t *data, size_t size)
+{
+    if (remoteMuted_ || !data || size == 0) return;
+    remote::platform::adpcm::DecodedPacket pkt;
+    if (remote::platform::adpcm::decodePacket(data, size, pkt) && !pkt.pcm.empty()) {
+        const size_t frames = pkt.pcm.size() / static_cast<size_t>(pkt.channels);
+        playout_.pushPcm(pkt.pcm.data(), pkt.sampleRate, pkt.channels, frames);
+    }
+}
+
 bool AudioPipeline::setSourceMode(const std::string &mode)
 {
     const std::string norm = remote::core::toLowerAscii(remote::core::trim(mode));
@@ -103,6 +120,7 @@ bool AudioPipeline::setSourceMode(const std::string &mode)
 void AudioPipeline::setRemoteMuted(bool muted)
 {
     remoteMuted_ = muted;
+    playout_.setMuted(muted);
     for (auto &tr : remoteTracks_) {
         if (tr) tr->set_enabled(!remoteMuted_);
     }
@@ -119,6 +137,7 @@ void AudioPipeline::syncOutgoingTracks(
     const bool wantSys =
         (sourceMode_ == "system" || sourceMode_ == "both") && caps_.speakerAvailable;
 
+    // 1. Microphone Voice Chat uses WebRTC's native ADM-driven kMicrophone track (zero race!)
     if (wantMic && !micTrack_) {
         libwebrtc::RTCAudioOptions opts;
         opts.echo_cancellation = true;
@@ -149,44 +168,28 @@ void AudioPipeline::syncOutgoingTracks(
         micSource_ = nullptr;
     }
 
-    if (wantSys && !sysTrack_) {
-        libwebrtc::RTCAudioOptions opts;
-        // Disable voice DSP filters for studio-clean stereo video-editing system audio!
-        opts.echo_cancellation = false;
-        opts.auto_gain_control = false;
-        opts.noise_suppression = false;
-        opts.highpass_filter = false;
-        sysSource_ = factory->CreateAudioSource(
-            libwebrtc::string("sys-src"),
-            libwebrtc::RTCAudioSource::SourceType::kCustom, opts);
-        if (sysSource_) {
-            sysTrack_ = factory->CreateAudioTrack(
-                sysSource_, libwebrtc::string("sys-track"));
-        }
-        if (sysTrack_) {
-            sysTrack_->set_enabled(true);
-            const std::vector<libwebrtc::string> sids{libwebrtc::string("sys-audio")};
-            sysSender_ = pc->AddTrack(
-                sysTrack_, libwebrtc::vector<libwebrtc::string>(sids));
-            if (sysSender_) {
-                loopback_ = std::make_unique<WasapiLoopbackCapture>(sysSource_);
-                loopbackRunning_ = loopback_->start();
-            }
-        }
-    } else if (!wantSys && (sysSender_ || sysTrack_ || loopback_)) {
-        if (loopback_) {
-            loopback_->stop();
-            loopback_.reset();
-        }
+    // 2. Stereo System Audio uses WASAPI Loopback -> IMA-ADPCM over the dedicated
+    //    unordered "audio" DataChannel (bypasses libwebrtc kCustom audio_send_stream race bug!)
+    if (wantSys && !loopback_) {
+        loopback_ = std::make_unique<WasapiLoopbackCapture>(
+            [this](const int16_t *pcm, int sampleRate, int channels, size_t frames) {
+                auto encoded = remote::platform::adpcm::encodePacket(
+                    pcm, sampleRate, channels, frames);
+                if (encoded.empty()) return;
+                OutgoingAudioPacketCallback cb;
+                {
+                    std::lock_guard lock(packetCbMutex_);
+                    cb = onOutgoingPacket_;
+                }
+                if (cb) {
+                    cb(std::move(encoded));
+                }
+            });
+        loopbackRunning_ = loopback_->start();
+    } else if (!wantSys && loopback_) {
+        loopback_->stop();
+        loopback_.reset();
         loopbackRunning_ = false;
-        if (sysTrack_) sysTrack_->set_enabled(false);
-        if (sysSender_) {
-            sysSender_->set_track(nullptr);
-            pc->RemoveTrack(sysSender_);
-            sysSender_ = nullptr;
-        }
-        sysTrack_ = nullptr;
-        sysSource_ = nullptr;
     }
 }
 
@@ -259,22 +262,16 @@ void AudioPipeline::attachRemoteAudioTrack(
 void AudioPipeline::detachAll(
     const libwebrtc::scoped_refptr<libwebrtc::RTCPeerConnection> &pc)
 {
+    {
+        std::lock_guard lock(packetCbMutex_);
+        onOutgoingPacket_ = nullptr;
+    }
     if (loopback_) {
         loopback_->stop();
         loopback_.reset();
     }
     loopbackRunning_ = false;
-
-    if (sysSender_) {
-        sysSender_->set_track(nullptr);
-        if (pc) pc->RemoveTrack(sysSender_);
-        sysSender_ = nullptr;
-    }
-    if (sysTrack_) {
-        sysTrack_->set_enabled(false);
-        sysTrack_ = nullptr;
-    }
-    sysSource_ = nullptr;
+    playout_.stop();
 
     if (micSender_) {
         micSender_->set_track(nullptr);

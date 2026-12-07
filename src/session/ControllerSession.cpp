@@ -46,6 +46,10 @@ ControllerSession::ControllerSession(
             }
         });
 
+    router_.setAudioBinaryHandler([this](const uint8_t *data, size_t size) {
+        audioPipeline_.handleIncomingSystemAudio(data, size);
+    });
+
     fileChannel_.setProgressCallback([this](const nlohmann::json &ev) {
         if (callbacks_.onFileProgress) {
             callbacks_.onFileProgress(ev);
@@ -91,6 +95,15 @@ bool ControllerSession::start()
         libwebrtc::RTCMediaType::VIDEO,
         {"video/H265", "video/HEVC", "video/H264"});
 
+    const auto alive = alive_;
+    audioPipeline_.setOutgoingAudioPacketCallback(
+        [this, alive](std::vector<uint8_t> pkt) {
+            loop_.post([this, alive, pkt = std::move(pkt)]() {
+                if (alive->load()) {
+                    router_.sendAudioBinary(pkt.data(), pkt.size());
+                }
+            });
+        });
     audioPipeline_.attachToPeer(factory_, peer_->pc(), /*isHost=*/false);
     if (!router_.createCallerChannels(peer_->pc())) {
         logger_.warn("Session", "创建数据通道部分失败");

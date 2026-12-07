@@ -246,7 +246,8 @@ html, body {
 
     let ws = null, wsReady = false, pingTimer = null;
     let autoConnectPending = false, connectingInProgress = false;
-    let pc = null, ctlCh = null, rtCh = null, fileCh = null;
+    let pc = null, ctlCh = null, rtCh = null, fileCh = null, audioCh = null;
+    let audioCtx = null, nextAudioTime = 0;
     let remoteDescReady = false, pendingIceCandidates = [];
     let sigChain = Promise.resolve();
 
@@ -545,6 +546,9 @@ html, body {
         rtCh = pc.createDataChannel('rt', { ordered: false, maxRetransmits: 0 });
         fileCh = pc.createDataChannel('file', { ordered: true });
         fileCh.binaryType = 'arraybuffer';
+        audioCh = pc.createDataChannel('audio', { ordered: false, maxRetransmits: 0 });
+        audioCh.binaryType = 'arraybuffer';
+        audioCh.onmessage = ev => handleIncomingSystemAudio(ev.data);
 
         ctlCh.onopen = () => {
             sendCtl('video.request_frame', {});
@@ -759,6 +763,62 @@ html, body {
         window.addEventListener('blur', () => sendCtl('input.release_all', {}));
     }
 
+    const ADPCM_IDX = [-1,-1,-1,-1,2,4,6,8,-1,-1,-1,-1,2,4,6,8];
+    const ADPCM_STEP = [7,8,9,10,11,12,13,14,16,17,19,21,23,25,28,31,34,37,41,45,50,55,60,66,73,80,88,97,107,118,130,143,157,173,190,209,230,253,279,307,337,371,408,449,494,544,598,658,724,796,876,963,1060,1166,1282,1411,1552,1707,1878,2066,2272,2499,2749,3024,3327,3660,4026,4428,4871,5358,5894,6484,7132,7845,8630,9493,10442,11487,12635,13899,15289,16818,18500,20350,22385,24623,27086,29794,32767];
+
+    function handleIncomingSystemAudio(buf) {
+        if (!audioEnabled || !(buf instanceof ArrayBuffer) || buf.byteLength < 14) return;
+        const u8 = new Uint8Array(buf);
+        if (u8[0] !== 0xA1) return;
+        const chs = u8[1];
+        if (chs !== 1 && chs !== 2) return;
+        const dv = new DataView(buf);
+        const rate = dv.getUint16(2, true) * 100;
+        const frames = dv.getUint16(4, true);
+        if (rate < 8000 || frames <= 0 || frames > 4096) return;
+
+        if (!audioCtx) {
+            const Ctx = window.AudioContext || window.webkitAudioContext;
+            if (!Ctx) return;
+            audioCtx = new Ctx();
+            nextAudioTime = 0;
+        }
+        if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+
+        const pred = [dv.getInt16(6, true), dv.getInt16(10, true)];
+        const stepIdx = [Math.min(88, u8[8]), Math.min(88, u8[12])];
+        const ab = audioCtx.createBuffer(chs, frames, rate);
+        const ch0 = ab.getChannelData(0);
+        const ch1 = chs === 2 ? ab.getChannelData(1) : null;
+        ch0[0] = pred[0] / 32768;
+        if (ch1) ch1[0] = pred[1] / 32768;
+
+        let nibIdx = 0;
+        for (let f = 1; f < frames; f++) {
+            for (let c = 0; c < chs; c++) {
+                const b = u8[14 + (nibIdx >> 1)];
+                const nib = (nibIdx & 1) === 0 ? (b & 0x0F) : ((b >> 4) & 0x0F);
+                nibIdx++;
+                const step = ADPCM_STEP[stepIdx[c]];
+                let delta = step >> 3;
+                if (nib & 4) delta += step;
+                if (nib & 2) delta += step >> 1;
+                if (nib & 1) delta += step >> 2;
+                pred[c] = Math.max(-32768, Math.min(32767, pred[c] + ((nib & 8) ? -delta : delta)));
+                stepIdx[c] = Math.max(0, Math.min(88, stepIdx[c] + ADPCM_IDX[nib]));
+                if (c === 0) ch0[f] = pred[0] / 32768;
+                else ch1[f] = pred[1] / 32768;
+            }
+        }
+        const src = audioCtx.createBufferSource();
+        src.buffer = ab;
+        src.connect(audioCtx.destination);
+        const now = audioCtx.currentTime;
+        if (nextAudioTime < now || nextAudioTime > now + 0.18) nextAudioTime = now + 0.025;
+        src.start(nextAudioTime);
+        nextAudioTime += ab.duration;
+    }
+
     // Binary File Transfer (1=META, 2=CHUNK, 3=END)
     function handleIncomingFilePacket(buf) {
         const u8 = new Uint8Array(buf);
@@ -967,8 +1027,9 @@ html, body {
         lastRouteMode = '';
         $('reconnect-banner').classList.remove('show');
         $('route-notice-pill')?.classList.remove('show');
-        try { if (ctlCh) ctlCh.close(); if (rtCh) rtCh.close(); if (fileCh) fileCh.close(); if (pc) pc.close(); } catch {}
-        ctlCh = rtCh = fileCh = pc = null;
+        try { if (ctlCh) ctlCh.close(); if (rtCh) rtCh.close(); if (fileCh) fileCh.close(); if (audioCh) audioCh.close(); if (pc) pc.close(); } catch {}
+        ctlCh = rtCh = fileCh = audioCh = pc = null;
+        nextAudioTime = 0;
         remoteDescReady = false;
         pendingIceCandidates = [];
         lastBytes = 0; lastTs = 0;

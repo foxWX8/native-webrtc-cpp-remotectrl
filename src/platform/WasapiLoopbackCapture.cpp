@@ -22,6 +22,11 @@ WasapiLoopbackCapture::WasapiLoopbackCapture(
 {
 }
 
+WasapiLoopbackCapture::WasapiLoopbackCapture(PcmCallback onPcm)
+    : onPcm_(std::move(onPcm))
+{
+}
+
 WasapiLoopbackCapture::~WasapiLoopbackCapture()
 {
     stop();
@@ -29,7 +34,7 @@ WasapiLoopbackCapture::~WasapiLoopbackCapture()
 
 bool WasapiLoopbackCapture::start()
 {
-    if (!source_) {
+    if (!source_ && !onPcm_) {
         return false;
     }
     if (captureThread_.joinable()) {
@@ -207,7 +212,7 @@ void WasapiLoopbackCapture::captureLoop()
     }
 
     const bool initialized =
-        SUCCEEDED(result) && mixFormat && source_;
+        SUCCEEDED(result) && mixFormat && (source_ || onPcm_);
     {
         std::lock_guard lock(initializationMutex_);
         initializationComplete_ = true;
@@ -220,6 +225,8 @@ void WasapiLoopbackCapture::captureLoop()
         const int inputChannels =
             (std::max)(1, static_cast<int>(mixFormat->nChannels));
         const int outputChannels = (std::min)(inputChannels, 2);
+        const int sampleRate = static_cast<int>(mixFormat->nSamplesPerSec);
+        const size_t chunkFrames = static_cast<size_t>((std::max)(160, sampleRate / 50)); // 20ms chunk
         const int bitsPerSample = mixFormat->wBitsPerSample;
         const int bytesPerSample =
             (std::max)(1, bitsPerSample / 8);
@@ -229,6 +236,8 @@ void WasapiLoopbackCapture::captureLoop()
             (std::max)(bytesPerSample, blockAlign / inputChannels);
         const bool floatingPoint = isFloatFormat(mixFormat);
         std::vector<int16_t> samples;
+        std::vector<int16_t> chunkAccum;
+        chunkAccum.reserve(chunkFrames * static_cast<size_t>(outputChannels) * 2);
 
         while (!stopRequested_.load()) {
             if (useEventCallback && sampleEvent) {
@@ -289,11 +298,31 @@ void WasapiLoopbackCapture::captureLoop()
                     }
                 }
 
-                source_->CaptureFrame(
-                    samples.data(), 16,
-                    static_cast<int>(mixFormat->nSamplesPerSec),
-                    static_cast<size_t>(outputChannels),
-                    static_cast<size_t>(frames));
+                if (onPcm_) {
+                    chunkAccum.insert(chunkAccum.end(), samples.begin(), samples.end());
+                    const size_t chunkSamples = chunkFrames * static_cast<size_t>(outputChannels);
+                    while (chunkAccum.size() >= chunkSamples) {
+                        bool nonSilent = false;
+                        for (size_t k = 0; k < chunkSamples; ++k) {
+                            if (chunkAccum[k] > 8 || chunkAccum[k] < -8) {
+                                nonSilent = true;
+                                break;
+                            }
+                        }
+                        if (nonSilent) {
+                            onPcm_(chunkAccum.data(), sampleRate, outputChannels, chunkFrames);
+                        }
+                        chunkAccum.erase(
+                            chunkAccum.begin(),
+                            chunkAccum.begin() + static_cast<std::ptrdiff_t>(chunkSamples));
+                    }
+                } else if (source_) {
+                    source_->CaptureFrame(
+                        samples.data(), 16,
+                        sampleRate,
+                        static_cast<size_t>(outputChannels),
+                        static_cast<size_t>(frames));
+                }
                 captureClient->ReleaseBuffer(frames);
                 packetFrames = 0;
             }

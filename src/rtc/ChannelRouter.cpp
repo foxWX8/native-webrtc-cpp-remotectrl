@@ -110,6 +110,13 @@ bool ChannelRouter::createCallerChannels(
     fileInit.protocol = libwebrtc::string("remotectrl.file.v2");
     bindSlot(Slot::File, pc->CreateDataChannel(libwebrtc::string("file"), &fileInit));
 
+    libwebrtc::RTCDataChannelInit audioInit;
+    audioInit.ordered = false;
+    audioInit.reliable = false;
+    audioInit.maxRetransmits = 0;
+    audioInit.protocol = libwebrtc::string("remotectrl.audio.v2");
+    bindSlot(Slot::Audio, pc->CreateDataChannel(libwebrtc::string("audio"), &audioInit));
+
     return ctlChannel_ && rtChannel_ && fileChannel_;
 }
 
@@ -124,6 +131,8 @@ void ChannelRouter::attachIncomingChannel(
         bindSlot(Slot::Rt, std::move(channel));
     } else if (label == "file") {
         bindSlot(Slot::File, std::move(channel));
+    } else if (label == "audio") {
+        bindSlot(Slot::Audio, std::move(channel));
     } else {
         channel->Close();
     }
@@ -142,6 +151,7 @@ void ChannelRouter::closeAll()
     release(ctlChannel_, ctlObs_);
     release(rtChannel_, rtObs_);
     release(fileChannel_, fileObs_);
+    release(audioChannel_, audioObs_);
     controlReady_ = false;
     fileReady_ = false;
     ctlSeq_ = 0;
@@ -175,6 +185,19 @@ bool ChannelRouter::sendFileBinary(const uint8_t *data, size_t size)
     return true;
 }
 
+bool ChannelRouter::sendAudioBinary(const uint8_t *data, size_t size)
+{
+    if (!data || size == 0 || size > 16384) return false;
+    if (!audioChannel_ || audioChannel_->state() != libwebrtc::RTCDataChannelOpen) {
+        return false;
+    }
+    if (audioChannel_->buffered_amount() > 64 * 1024) {
+        return false;
+    }
+    audioChannel_->Send(data, static_cast<uint32_t>(size), true);
+    return true;
+}
+
 uint64_t ChannelRouter::fileBufferedAmount() const
 {
     if (!fileChannel_ || fileChannel_->state() != libwebrtc::RTCDataChannelOpen) {
@@ -187,12 +210,14 @@ void ChannelRouter::bindSlot(
     Slot slot, libwebrtc::scoped_refptr<libwebrtc::RTCDataChannel> channel)
 {
     if (!channel) return;
-    auto *targetCh = (slot == Slot::Ctl) ? &ctlChannel_
-                   : (slot == Slot::Rt)  ? &rtChannel_
-                                         : &fileChannel_;
-    auto *targetObs = (slot == Slot::Ctl) ? &ctlObs_
-                    : (slot == Slot::Rt)  ? &rtObs_
-                                          : &fileObs_;
+    auto *targetCh = (slot == Slot::Ctl)   ? &ctlChannel_
+                   : (slot == Slot::Rt)    ? &rtChannel_
+                   : (slot == Slot::Audio) ? &audioChannel_
+                                           : &fileChannel_;
+    auto *targetObs = (slot == Slot::Ctl)   ? &ctlObs_
+                    : (slot == Slot::Rt)    ? &rtObs_
+                    : (slot == Slot::Audio) ? &audioObs_
+                                            : &fileObs_;
 
     if (*targetCh && targetCh->get() != channel.get()) {
         (*targetCh)->UnregisterObserver();
@@ -225,6 +250,12 @@ void ChannelRouter::onSlotStateChanged()
 void ChannelRouter::onSlotMessage(
     Slot slot, std::vector<uint8_t> bytes, bool binary)
 {
+    if (slot == Slot::Audio) {
+        if (onAudioBinary_) {
+            onAudioBinary_(bytes.data(), bytes.size());
+        }
+        return;
+    }
     if (slot == Slot::File || binary) {
         if (onBinaryMessage_) {
             onBinaryMessage_(bytes.data(), bytes.size());
