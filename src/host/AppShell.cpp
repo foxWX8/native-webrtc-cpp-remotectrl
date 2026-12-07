@@ -251,8 +251,14 @@ LRESULT CALLBACK AppShell::wndProcThunk(
     } else {
         self = reinterpret_cast<AppShell *>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     }
-    return self ? self->handleMessage(msg, wParam, lParam)
-                : DefWindowProcW(hwnd, msg, wParam, lParam);
+    if (!self) {
+        return DefWindowProcW(hwnd, msg, wParam, lParam);
+    }
+    try {
+        return self->handleMessage(msg, wParam, lParam);
+    } catch (...) {
+        return DefWindowProcW(hwnd, msg, wParam, lParam);
+    }
 }
 
 LRESULT AppShell::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam)

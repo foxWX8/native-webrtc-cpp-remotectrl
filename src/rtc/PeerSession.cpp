@@ -46,10 +46,32 @@ bool PeerSession::initialize()
     config.ice_candidate_pool_size = 2;
 
     int idx = 0;
-    if (iceConfig_.stunUrl.rfind("stun:", 0) == 0
-        || iceConfig_.stunUrl.rfind("stuns:", 0) == 0) {
-        config.ice_servers[idx++].uri = libwebrtc::string(iceConfig_.stunUrl);
+    auto pushStun = [&](const std::string &raw) {
+        const std::string u = remote::core::trim(raw);
+        if (idx >= libwebrtc::kMaxIceServerSize) return;
+        if (u.rfind("stun:", 0) != 0 && u.rfind("stuns:", 0) != 0) return;
+        for (int i = 0; i < idx; ++i) {
+            if (config.ice_servers[i].uri.std_string() == u) return;
+        }
+        config.ice_servers[idx++].uri = libwebrtc::string(u);
+    };
+
+    // Support comma-separated STUN URLs in user config
+    size_t pos = 0;
+    while (pos < iceConfig_.stunUrl.size()) {
+        const size_t comma = iceConfig_.stunUrl.find(',', pos);
+        if (comma == std::string::npos) {
+            pushStun(iceConfig_.stunUrl.substr(pos));
+            break;
+        }
+        pushStun(iceConfig_.stunUrl.substr(pos, comma - pos));
+        pos = comma + 1;
     }
+
+    // Add fast domestic backup STUN servers if slots remain (avoids Google STUN timeout in CN)
+    pushStun("stun:stun.miwifi.com:3478");
+    pushStun("stun:stun.qq.com:3478");
+
     if (!iceConfig_.turnUrl.empty()
         && (iceConfig_.turnUrl.rfind("turn:", 0) == 0
             || iceConfig_.turnUrl.rfind("turns:", 0) == 0)
@@ -288,19 +310,33 @@ void PeerSession::flushPendingCandidates()
 void PeerSession::preferCodec(
     libwebrtc::RTCMediaType mediaType, const char *mimeType)
 {
-    if (!pc_ || !factory_ || !mimeType) return;
+    if (!mimeType) return;
+    preferCodecs(mediaType, {mimeType});
+}
+
+void PeerSession::preferCodecs(
+    libwebrtc::RTCMediaType mediaType,
+    const std::vector<std::string> &orderedMimeTypes)
+{
+    if (!pc_ || !factory_ || orderedMimeTypes.empty()) return;
     const auto caps = factory_->GetRtpSenderCapabilities(mediaType);
     if (!caps) return;
     const auto codecs = caps->codecs();
     std::vector<libwebrtc::scoped_refptr<libwebrtc::RTCRtpCodecCapability>> ordered;
-    for (size_t i = 0; i < codecs.size(); ++i) {
-        if (codecs[i] && equalsIgnoreCase(codecs[i]->mime_type().std_string(), mimeType)) {
-            ordered.push_back(codecs[i]);
+    std::vector<bool> picked(codecs.size(), false);
+
+    for (const auto &targetMime : orderedMimeTypes) {
+        for (size_t i = 0; i < codecs.size(); ++i) {
+            if (!picked[i] && codecs[i]
+                && equalsIgnoreCase(codecs[i]->mime_type().std_string(), targetMime.c_str())) {
+                ordered.push_back(codecs[i]);
+                picked[i] = true;
+            }
         }
     }
     if (ordered.empty()) return;
     for (size_t i = 0; i < codecs.size(); ++i) {
-        if (!codecs[i] || !equalsIgnoreCase(codecs[i]->mime_type().std_string(), mimeType)) {
+        if (!picked[i] && codecs[i]) {
             ordered.push_back(codecs[i]);
         }
     }

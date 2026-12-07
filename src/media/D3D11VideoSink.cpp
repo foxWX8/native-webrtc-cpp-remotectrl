@@ -207,6 +207,13 @@ bool D3D11VideoSink::createDeviceAndCompositionSwapChain(int width, int height)
         if (FAILED(hr)) return false;
     }
 
+    // Protect D3D11 device & immediate context across UI thread (DirectComposition)
+    // and render worker thread (Map / Draw / Present / ResizeBuffers).
+    Microsoft::WRL::ComPtr<ID3D10Multithread> mt;
+    if (SUCCEEDED(device_.As(&mt)) && mt) {
+        mt->SetMultithreadProtected(TRUE);
+    }
+
     Microsoft::WRL::ComPtr<IDXGIDevice> dxgiDevice;
     Microsoft::WRL::ComPtr<IDXGIAdapter> adapter;
     Microsoft::WRL::ComPtr<IDXGIFactory2> factory;
@@ -548,6 +555,10 @@ void D3D11VideoSink::workerLoop()
         if (doResize && (nextW != targetWidth_ || nextH != targetHeight_)) {
             targetWidth_ = nextW;
             targetHeight_ = nextH;
+            if (context_) {
+                context_->OMSetRenderTargets(0, nullptr, nullptr);
+                context_->Flush();
+            }
             rtv_.Reset();
             if (SUCCEEDED(swapChain_->ResizeBuffers(
                     0, static_cast<UINT>(nextW), static_cast<UINT>(nextH),
@@ -557,9 +568,17 @@ void D3D11VideoSink::workerLoop()
         }
         if (doClear) {
             hasFrame_ = false;
+            foreignStaging_.Reset();
+            foreignContext_.Reset();
+            foreignDevice_.Reset();
         }
-        if (frame && uploadFrame(frame)) {
-            hasFrame_ = true;
+        if (frame) {
+            try {
+                if (uploadFrame(frame)) {
+                    hasFrame_ = true;
+                }
+            } catch (...) {
+            }
         }
         drawAndPresent();
     }

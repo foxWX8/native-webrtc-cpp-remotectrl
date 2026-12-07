@@ -508,7 +508,22 @@ html, body {
 
         pc = new RTCPeerConnection({ iceServers, iceCandidatePoolSize: 2 });
 
-        pc.addTransceiver('video', { direction: 'recvonly' });
+        const videoTrans = pc.addTransceiver('video', { direction: 'recvonly' });
+        if (typeof RTCRtpReceiver !== 'undefined' && RTCRtpReceiver.getCapabilities && videoTrans.setCodecPreferences) {
+            try {
+                const caps = RTCRtpReceiver.getCapabilities('video');
+                if (caps && Array.isArray(caps.codecs)) {
+                    const rank = c => {
+                        const m = (c.mimeType || '').toLowerCase();
+                        if (m === 'video/h265' || m === 'video/hevc') return 0;
+                        if (m === 'video/h264') return 1;
+                        return 2;
+                    };
+                    const sorted = [...caps.codecs].sort((a, b) => rank(a) - rank(b));
+                    videoTrans.setCodecPreferences(sorted);
+                }
+            } catch {}
+        }
         pc.addTransceiver('audio', { direction: 'recvonly' });
 
         ctlCh = pc.createDataChannel('ctl', { ordered: true });

@@ -11,12 +11,12 @@
 namespace remote::media {
 namespace {
 
-bool checkHardwareH264()
+bool checkHardwareEncoder(const GUID &subtype)
 {
     if (FAILED(MFStartup(MF_VERSION, MFSTARTUP_LITE))) {
         return false;
     }
-    MFT_REGISTER_TYPE_INFO outputType{MFMediaType_Video, MFVideoFormat_H264};
+    MFT_REGISTER_TYPE_INFO outputType{MFMediaType_Video, subtype};
     IMFActivate **acts = nullptr;
     UINT32 count = 0;
     const HRESULT hr = MFTEnumEx(
@@ -68,18 +68,22 @@ void AudioPipeline::detectCapabilities(
     }
 
     bool h264Codec = false;
+    bool h265Codec = false;
     if (const auto vCaps =
             factory->GetRtpSenderCapabilities(libwebrtc::RTCMediaType::VIDEO)) {
         const auto codecs = vCaps->codecs();
         for (size_t i = 0; i < codecs.size(); ++i) {
-            if (codecs[i]
-                && eqIgnoreCase(codecs[i]->mime_type().std_string(), "video/H264")) {
+            if (!codecs[i]) continue;
+            const std::string mime = codecs[i]->mime_type().std_string();
+            if (eqIgnoreCase(mime, "video/H264")) {
                 h264Codec = true;
-                break;
+            } else if (eqIgnoreCase(mime, "video/H265") || eqIgnoreCase(mime, "video/HEVC")) {
+                h265Codec = true;
             }
         }
     }
-    caps_.hardwareH264Available = h264Codec && checkHardwareH264();
+    caps_.hardwareH264Available = h264Codec && checkHardwareEncoder(MFVideoFormat_H264);
+    caps_.hardwareH265Available = h265Codec && checkHardwareEncoder(MFVideoFormat_HEVC);
 }
 
 bool AudioPipeline::setSourceMode(const std::string &mode)

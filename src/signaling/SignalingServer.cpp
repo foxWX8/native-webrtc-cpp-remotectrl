@@ -1076,9 +1076,9 @@ public:
             nlohmann::json iceServers = nlohmann::json::array();
             if (!options_.stunUrl.empty()) {
                 iceServers.push_back({{"urls", options_.stunUrl}});
-            } else {
-                iceServers.push_back({{"urls", "stun:stun.l.google.com:19302"}});
             }
+            iceServers.push_back({{"urls", "stun:stun.miwifi.com:3478"}});
+            iceServers.push_back({{"urls", "stun:stun.qq.com:3478"}});
             if (!options_.turnUrl.empty() && !options_.turnUsername.empty()) {
                 iceServers.push_back({
                     {"urls", options_.turnUrl},

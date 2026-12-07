@@ -20,6 +20,7 @@ struct MediaCapabilities
     bool speakerAvailable = false;
     bool opusAvailable = false;
     bool hardwareH264Available = false;
+    bool hardwareH265Available = false;
 };
 
 class AudioPipeline final

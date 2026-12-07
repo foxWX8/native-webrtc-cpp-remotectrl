@@ -101,11 +101,14 @@ bool HostSession::start()
         std::string captureErr;
         if (!capturePipeline_.startAndAttach(
                 peer_->pc(),
-                audioPipeline_.capabilities().hardwareH264Available,
+                audioPipeline_.capabilities().hardwareH265Available
+                    || audioPipeline_.capabilities().hardwareH264Available,
                 captureErr)) {
             logger_.warn("Host", "启动桌面共享失败", captureErr);
-        } else if (audioPipeline_.capabilities().hardwareH264Available) {
-            peer_->preferCodec(libwebrtc::RTCMediaType::VIDEO, "video/H264");
+        } else {
+            peer_->preferCodecs(
+                libwebrtc::RTCMediaType::VIDEO,
+                {"video/H265", "video/HEVC", "video/H264"});
         }
     }
 

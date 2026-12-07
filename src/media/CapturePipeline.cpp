@@ -122,6 +122,15 @@ bool CapturePipeline::switchLiveDisplay(int index, std::string &errorOut)
         return false;
     }
 
+    // Stop previous DXGI capturer BEFORE starting the new one so Windows
+    // DXGI Desktop Duplication never has two competing duplicators on the same monitor.
+    if (capturer_) {
+        if (capturer_->IsRunning()) {
+            capturer_->Stop();
+        }
+        capturer_->DeRegisterDesktopCapturerObserver();
+    }
+
     auto nextTrack = factory_->CreateVideoTrack(
         nextSource, libwebrtc::string("desktop-video"));
     if (!nextTrack
@@ -129,13 +138,6 @@ bool CapturePipeline::switchLiveDisplay(int index, std::string &errorOut)
         nextCapturer->DeRegisterDesktopCapturerObserver();
         errorOut = "启动新显示器采集失败";
         return false;
-    }
-
-    if (capturer_) {
-        if (capturer_->IsRunning()) {
-            capturer_->Stop();
-        }
-        capturer_->DeRegisterDesktopCapturerObserver();
     }
 
     sender_->set_track(nextTrack);

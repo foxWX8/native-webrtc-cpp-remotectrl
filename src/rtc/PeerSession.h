@@ -69,6 +69,9 @@ public:
     void handleRemoteIce(
         const std::string &mid, int mlineIndex, const std::string &candidate);
     void preferCodec(libwebrtc::RTCMediaType mediaType, const char *mimeType);
+    void preferCodecs(
+        libwebrtc::RTCMediaType mediaType,
+        const std::vector<std::string> &orderedMimeTypes);
 
 private:
     void makeOffer(bool iceRestart);

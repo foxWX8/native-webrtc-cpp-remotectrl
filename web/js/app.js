@@ -8,6 +8,14 @@ let consentTickTimer = null;
 let toastTimer = null;
 let hitRegionRaf = 0;
 let editingRemarkPeerId = '';
+const dirtySettingsInputs = new Set();
+
+function syncInputField(id, value) {
+    const el = $(id);
+    if (!el) return;
+    if (document.activeElement === el || dirtySettingsInputs.has(id)) return;
+    el.value = value;
+}
 
 function openRemarkModal(peerId, currentName) {
     editingRemarkPeerId = peerId;
@@ -201,36 +209,20 @@ function render(state) {
     $('sidebar-local-name').textContent = localName;
     $('sidebar-local-id').textContent = `ID: ${settings.localDeviceId || '--'}`;
     $('greeting-title').textContent = `你好，${localName}`;
-    if (document.activeElement !== $('input-local-name')) {
-        $('input-local-name').value = settings.localDeviceName || '';
-    }
-    if (document.activeElement !== $('input-local-id')) {
-        $('input-local-id').value = settings.localDeviceId || '';
-    }
-    if (document.activeElement !== $('input-signal-host')) {
-        $('input-signal-host').value = settings.signalingHost || '127.0.0.1';
-    }
-    if (document.activeElement !== $('input-signal-port')) {
-        $('input-signal-port').value = settings.signalingPort || 8001;
-    }
-    if ($('input-web-base-url') && document.activeElement !== $('input-web-base-url')) {
-        $('input-web-base-url').value = settings.webBaseUrl || '';
-    }
-    if ($('input-signal-secret') && document.activeElement !== $('input-signal-secret')) {
+    syncInputField('input-local-name', settings.localDeviceName || '');
+    syncInputField('input-local-id', settings.localDeviceId || '');
+    syncInputField('input-signal-host', settings.signalingHost || '127.0.0.1');
+    syncInputField('input-signal-port', settings.signalingPort || 8001);
+    syncInputField('input-web-base-url', settings.webBaseUrl || '');
+    if ($('input-signal-secret') && document.activeElement !== $('input-signal-secret') && !dirtySettingsInputs.has('input-signal-secret')) {
         $('input-signal-secret').placeholder = settings.hasSignalingSecret
             ? '已保存密钥（输入新值覆盖）'
             : '未启用鉴权可留空';
     }
-    if ($('input-stun-url') && document.activeElement !== $('input-stun-url')) {
-        $('input-stun-url').value = settings.stunUrl || '';
-    }
-    if ($('input-turn-url') && document.activeElement !== $('input-turn-url')) {
-        $('input-turn-url').value = settings.turnUrl || '';
-    }
-    if ($('input-turn-user') && document.activeElement !== $('input-turn-user')) {
-        $('input-turn-user').value = settings.turnUsername || '';
-    }
-    if ($('input-turn-pass') && document.activeElement !== $('input-turn-pass')) {
+    syncInputField('input-stun-url', settings.stunUrl || '');
+    syncInputField('input-turn-url', settings.turnUrl || '');
+    syncInputField('input-turn-user', settings.turnUsername || '');
+    if ($('input-turn-pass') && document.activeElement !== $('input-turn-pass') && !dirtySettingsInputs.has('input-turn-pass')) {
         $('input-turn-pass').placeholder = settings.hasTurnPassword
             ? '已配置密码（输入新值覆盖）'
             : 'TURN 密码';
@@ -651,14 +643,28 @@ function bindEvents() {
         rpc.call('session.refreshDisplays').then(() => showToast('显示器列表已刷新'));
     });
 
+    [
+        'input-local-name', 'input-local-id', 'input-signal-host',
+        'input-signal-port', 'input-web-base-url', 'input-signal-secret',
+        'input-stun-url', 'input-turn-url', 'input-turn-user', 'input-turn-pass'
+    ].forEach((id) => {
+        $(id)?.addEventListener('input', () => dirtySettingsInputs.add(id));
+    });
+
     $('btn-save-local-name')?.addEventListener('click', () => {
         rpc.call('settings.update', { localDeviceName: $('input-local-name').value.trim() })
-            .then(() => showToast('本机名称已更新并同步至在线列表'))
+            .then(() => {
+                dirtySettingsInputs.delete('input-local-name');
+                showToast('本机名称已更新并同步至在线列表');
+            })
             .catch((err) => showToast(err.message));
     });
     $('btn-save-local-id').addEventListener('click', () => {
         rpc.call('settings.update', { localDeviceId: $('input-local-id').value.trim() })
-            .then(() => showToast('本机设备 ID 已更新'))
+            .then(() => {
+                dirtySettingsInputs.delete('input-local-id');
+                showToast('本机设备 ID 已更新');
+            })
             .catch((err) => showToast(err.message));
     });
     $('btn-remark-cancel')?.addEventListener('click', closeRemarkModal);
@@ -686,6 +692,10 @@ function bindEvents() {
         }
         rpc.call('settings.update', payload)
             .then(() => {
+                dirtySettingsInputs.delete('input-signal-host');
+                dirtySettingsInputs.delete('input-signal-port');
+                dirtySettingsInputs.delete('input-web-base-url');
+                dirtySettingsInputs.delete('input-signal-secret');
                 if ($('input-signal-secret')) $('input-signal-secret').value = '';
                 return rpc.call('signaling.connect', { host, port });
             })
@@ -704,6 +714,10 @@ function bindEvents() {
         }
         rpc.call('settings.update', payload)
             .then(() => {
+                dirtySettingsInputs.delete('input-stun-url');
+                dirtySettingsInputs.delete('input-turn-url');
+                dirtySettingsInputs.delete('input-turn-user');
+                dirtySettingsInputs.delete('input-turn-pass');
                 if ($('input-turn-pass')) $('input-turn-pass').value = '';
                 showToast('STUN / TURN 穿透配置已保存，下次会话生效');
             })

@@ -87,9 +87,9 @@ bool ControllerSession::start()
     auto init = libwebrtc::RTCRtpTransceiverInit::Create(
         libwebrtc::RTCRtpTransceiverDirection::kRecvOnly, {}, {});
     peer_->pc()->AddTransceiver(libwebrtc::RTCMediaType::VIDEO, init);
-    if (audioPipeline_.capabilities().hardwareH264Available) {
-        peer_->preferCodec(libwebrtc::RTCMediaType::VIDEO, "video/H264");
-    }
+    peer_->preferCodecs(
+        libwebrtc::RTCMediaType::VIDEO,
+        {"video/H265", "video/HEVC", "video/H264"});
 
     audioPipeline_.attachToPeer(factory_, peer_->pc());
     if (!router_.createCallerChannels(peer_->pc())) {

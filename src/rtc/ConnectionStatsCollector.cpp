@@ -37,6 +37,27 @@ double readDouble(const nlohmann::json &obj, const char *key, double fallback = 
     return obj[key].get<double>();
 }
 
+bool readBool(const nlohmann::json &obj, const char *key, bool fallback = false)
+{
+    if (!obj.contains(key)) return fallback;
+    const auto &v = obj[key];
+    if (v.is_boolean()) return v.get<bool>();
+    if (v.is_number_integer()) return v.get<int64_t>() != 0;
+    if (v.is_string()) {
+        const auto s = remote::core::toLowerAscii(v.get<std::string>());
+        return s == "true" || s == "1";
+    }
+    return fallback;
+}
+
+std::string readString(const nlohmann::json &obj, const char *key, const std::string &fallback = {})
+{
+    if (!obj.contains(key) || !obj[key].is_string()) {
+        return fallback;
+    }
+    return obj[key].get<std::string>();
+}
+
 } // namespace
 
 StatsSample ConnectionStatsCollector::parseReports(
@@ -74,108 +95,108 @@ StatsSample ConnectionStatsCollector::parseReports(
             if (!obj.is_object()) {
                 continue;
             }
-        } catch (...) {
-            continue;
-        }
 
-        const std::string type =
-            obj.value("type", report->type().std_string());
-        const std::string kind =
-            obj.value("kind", obj.value("mediaType", std::string{}));
-        const bool video =
-            kind == "video"
-            || (obj.contains("framesDecoded") && obj["framesDecoded"].is_number())
-            || (obj.contains("framesEncoded") && obj["framesEncoded"].is_number());
+            const std::string type =
+                readString(obj, "type", report->type().std_string());
+            const std::string kind =
+                readString(obj, "kind", readString(obj, "mediaType"));
+            const bool video =
+                kind == "video"
+                || (obj.contains("framesDecoded") && obj["framesDecoded"].is_number())
+                || (obj.contains("framesEncoded") && obj["framesEncoded"].is_number());
 
-        if (type == "transport") {
-            const std::string spId = obj.value("selectedCandidatePairId", std::string{});
-            if (!spId.empty()) {
-                transportSelectedPairId = spId;
+            if (type == "transport") {
+                const std::string spId = readString(obj, "selectedCandidatePairId");
+                if (!spId.empty()) {
+                    transportSelectedPairId = spId;
+                }
+                continue;
             }
-            continue;
-        }
 
-        if (type == "local-candidate" || type == "remote-candidate") {
-            const std::string id = obj.value("id", report->id().std_string());
-            if (!id.empty()) {
-                candidatesById[id] = std::move(obj);
+            if (type == "local-candidate" || type == "remote-candidate") {
+                const std::string id = readString(obj, "id", report->id().std_string());
+                if (!id.empty()) {
+                    candidatesById[id] = std::move(obj);
+                }
+                continue;
             }
-            continue;
-        }
 
-        if (type == "inbound-rtp" && video) {
-            const uint64_t candidateBytes = readU64(obj, "bytesReceived");
-            uint64_t candidateFrames = readU64(obj, "framesDecoded");
-            if (candidateFrames == 0) {
-                candidateFrames = readU64(obj, "framesReceived");
-            }
-            const double candidateFps = readDouble(obj, "framesPerSecond", -1.0);
-            const bool candidateHasLiveFps = candidateFps > 0.0;
-            const uint64_t candidateScore =
-                candidateBytes + candidateFrames * 4096;
-            if (!hasInboundVideoStats
-                || (candidateHasLiveFps && !bestInboundHasLiveFps)
-                || (candidateHasLiveFps == bestInboundHasLiveFps
-                    && candidateScore >= bestInboundScore)) {
-                hasInboundVideoStats = true;
-                bestInboundHasLiveFps = candidateHasLiveFps;
-                bestInboundScore = candidateScore;
-                inboundBytes = candidateBytes;
-                inboundFrames = candidateFrames;
-                inboundFps = candidateFps;
-                sample.packetsReceived = readI64(obj, "packetsReceived", -1);
-                sample.packetsLost = readI64(obj, "packetsLost", -1);
-            }
-        } else if (type == "outbound-rtp" && video) {
-            const uint64_t candidateBytes = readU64(obj, "bytesSent");
-            const uint64_t candidateFrames = readU64(obj, "framesEncoded");
-            const double candidateFps = readDouble(
-                obj, "framesPerSecond",
-                readDouble(obj, "framesEncodedPerSecond", -1.0));
-            const bool candidateHasLiveFps = candidateFps > 0.0;
-            const std::string impl =
-                obj.value("encoderImplementation", std::string{});
-            const uint64_t candidateScore =
-                candidateBytes + candidateFrames * 4096;
-            if (!hasOutboundVideoStats
-                || (candidateHasLiveFps && !bestOutboundHasLiveFps)
-                || (candidateHasLiveFps == bestOutboundHasLiveFps
-                    && candidateScore >= bestOutboundScore)) {
-                hasOutboundVideoStats = true;
-                bestOutboundHasLiveFps = candidateHasLiveFps;
-                bestOutboundScore = candidateScore;
-                outboundBytes = candidateBytes;
-                outboundFrames = candidateFrames;
-                outboundFps = candidateFps;
-                if (!impl.empty()) {
-                    sample.encoderImplementation = impl;
+            if (type == "inbound-rtp" && video) {
+                const uint64_t candidateBytes = readU64(obj, "bytesReceived");
+                uint64_t candidateFrames = readU64(obj, "framesDecoded");
+                if (candidateFrames == 0) {
+                    candidateFrames = readU64(obj, "framesReceived");
+                }
+                const double candidateFps = readDouble(obj, "framesPerSecond", -1.0);
+                const bool candidateHasLiveFps = candidateFps > 0.0;
+                const uint64_t candidateScore =
+                    candidateBytes + candidateFrames * 4096;
+                if (!hasInboundVideoStats
+                    || (candidateHasLiveFps && !bestInboundHasLiveFps)
+                    || (candidateHasLiveFps == bestInboundHasLiveFps
+                        && candidateScore >= bestInboundScore)) {
+                    hasInboundVideoStats = true;
+                    bestInboundHasLiveFps = candidateHasLiveFps;
+                    bestInboundScore = candidateScore;
+                    inboundBytes = candidateBytes;
+                    inboundFrames = candidateFrames;
+                    inboundFps = candidateFps;
+                    sample.packetsReceived = readI64(obj, "packetsReceived", -1);
+                    sample.packetsLost = readI64(obj, "packetsLost", -1);
+                }
+            } else if (type == "outbound-rtp" && video) {
+                const uint64_t candidateBytes = readU64(obj, "bytesSent");
+                const uint64_t candidateFrames = readU64(obj, "framesEncoded");
+                const double candidateFps = readDouble(
+                    obj, "framesPerSecond",
+                    readDouble(obj, "framesEncodedPerSecond", -1.0));
+                const bool candidateHasLiveFps = candidateFps > 0.0;
+                const std::string impl = readString(obj, "encoderImplementation");
+                const uint64_t candidateScore =
+                    candidateBytes + candidateFrames * 4096;
+                if (!hasOutboundVideoStats
+                    || (candidateHasLiveFps && !bestOutboundHasLiveFps)
+                    || (candidateHasLiveFps == bestOutboundHasLiveFps
+                        && candidateScore >= bestOutboundScore)) {
+                    hasOutboundVideoStats = true;
+                    bestOutboundHasLiveFps = candidateHasLiveFps;
+                    bestOutboundScore = candidateScore;
+                    outboundBytes = candidateBytes;
+                    outboundFrames = candidateFrames;
+                    outboundFps = candidateFps;
+                    if (!impl.empty()) {
+                        sample.encoderImplementation = impl;
+                    }
+                }
+            } else if (type == "candidate-pair") {
+                const std::string pairId = readString(obj, "id", report->id().std_string());
+                const std::string state = readString(obj, "state");
+                const int score =
+                    readBool(obj, "selected", false)
+                        ? 3
+                        : (readBool(obj, "nominated", false) && state == "succeeded")
+                          ? 2
+                          : state == "succeeded"
+                            ? 1
+                            : -1;
+                const uint64_t traffic = readU64(obj, "bytesSent") + readU64(obj, "bytesReceived");
+                if (!pairId.empty()) {
+                    pairsById[pairId] = obj;
+                }
+                if (score > selectedPairScore
+                    || (score == selectedPairScore && score >= 0 && traffic > selectedPairTraffic)) {
+                    selectedPairScore = score;
+                    selectedPairTraffic = traffic;
+                    selectedPair = std::move(obj);
+                }
+            } else if (type == "remote-inbound-rtp" && sample.rttMs < 0.0) {
+                const double seconds = readDouble(obj, "roundTripTime", -1.0);
+                if (seconds >= 0.0) {
+                    sample.rttMs = seconds * 1000.0;
                 }
             }
-        } else if (type == "candidate-pair") {
-            const std::string pairId = obj.value("id", report->id().std_string());
-            const int score =
-                obj.value("selected", false)
-                    ? 3
-                    : (obj.value("nominated", false) && obj.value("state", std::string{}) == "succeeded")
-                      ? 2
-                      : obj.value("state", std::string{}) == "succeeded"
-                        ? 1
-                        : -1;
-            const uint64_t traffic = readU64(obj, "bytesSent") + readU64(obj, "bytesReceived");
-            if (!pairId.empty()) {
-                pairsById[pairId] = obj;
-            }
-            if (score > selectedPairScore
-                || (score == selectedPairScore && score >= 0 && traffic > selectedPairTraffic)) {
-                selectedPairScore = score;
-                selectedPairTraffic = traffic;
-                selectedPair = std::move(obj);
-            }
-        } else if (type == "remote-inbound-rtp" && sample.rttMs < 0.0) {
-            const double seconds = readDouble(obj, "roundTripTime", -1.0);
-            if (seconds >= 0.0) {
-                sample.rttMs = seconds * 1000.0;
-            }
+        } catch (...) {
+            continue;
         }
     }
 
@@ -188,19 +209,17 @@ StatsSample ConnectionStatsCollector::parseReports(
         if (pairRttSec >= 0.0) {
             sample.rttMs = pairRttSec * 1000.0;
         }
-        const std::string localId =
-            selectedPair.value("localCandidateId", std::string{});
-        const std::string remoteId =
-            selectedPair.value("remoteCandidateId", std::string{});
+        const std::string localId = readString(selectedPair, "localCandidateId");
+        const std::string remoteId = readString(selectedPair, "remoteCandidateId");
         const nlohmann::json localCand =
             candidatesById.count(localId) ? candidatesById[localId] : nlohmann::json::object();
         const nlohmann::json remoteCand =
             candidatesById.count(remoteId) ? candidatesById[remoteId] : nlohmann::json::object();
-        const std::string localType = localCand.value("candidateType", std::string{});
-        const std::string remoteType = remoteCand.value("candidateType", std::string{});
-        std::string protocol = localCand.value("protocol", std::string{});
+        const std::string localType = readString(localCand, "candidateType");
+        const std::string remoteType = readString(remoteCand, "candidateType");
+        std::string protocol = readString(localCand, "protocol");
         if (protocol.empty()) {
-            protocol = remoteCand.value("protocol", std::string{});
+            protocol = readString(remoteCand, "protocol");
         }
         protocol = remote::core::toUpperAscii(protocol);
         if (protocol.empty()) {
