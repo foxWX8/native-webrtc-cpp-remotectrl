@@ -125,6 +125,7 @@ private:
     std::string lastInjectedClipboard_;
     int64_t lastClipboardCheckMs_ = 0;
     int64_t lastStatsCheckMs_ = 0;
+    bool autoMutedForLoopback_ = false;
 };
 
 } // namespace remote::session

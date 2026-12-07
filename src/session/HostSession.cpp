@@ -300,7 +300,8 @@ void HostSession::sendControlReady()
         {"displayCount", static_cast<int>(capturePipeline_.displays().size())},
         {"selectedDisplay", capturePipeline_.selectedDisplay()},
         {"width", geom.width},
-        {"height", geom.height}
+        {"height", geom.height},
+        {"machineId", remote::core::machineIdSeed()}
     });
 
     if (permissions_.screen) {

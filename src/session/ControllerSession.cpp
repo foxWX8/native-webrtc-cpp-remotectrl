@@ -125,6 +125,10 @@ void ControllerSession::stop()
         remoteVideoTrack_ = nullptr;
     }
     videoSink_.clear();
+    if (autoMutedForLoopback_) {
+        audioPipeline_.setRemoteMuted(false);
+        autoMutedForLoopback_ = false;
+    }
     audioPipeline_.detachAll();
 
     if (peer_) {
@@ -321,6 +325,21 @@ void ControllerSession::onJsonMessage(
         remoteQualityPreset_ = payload.value("qualityPreset", remoteQualityPreset_);
         remoteDisplayCount_ = payload.value("displayCount", 1);
         remoteSelectedDisplay_ = payload.value("selectedDisplay", 0);
+
+        // Same-PC loopback guard: if Host & Controller run on the exact same Windows machine,
+        // Host WASAPI loopback captures Controller's own WASAPI playout in an infinite unity-gain
+        // feedback loop that rapidly saturates into endless static noise. Auto-mute remote audio!
+        const std::string hostMachineId = payload.value("machineId", std::string{});
+        if (!hostMachineId.empty() && hostMachineId == remote::core::machineIdSeed()
+            && !autoMutedForLoopback_ && !audioPipeline_.remoteMuted()) {
+            autoMutedForLoopback_ = true;
+            audioPipeline_.setRemoteMuted(true);
+            logger_.warn(
+                "Audio",
+                "检测到同机双端回环测试，已自动静音远端声音以防止声卡无限自激啸叫",
+                "跨设备远控时会自动恢复立体声系统声音");
+        }
+
         if (videoSink_.frameWidth() <= 0) {
             router_.sendReliable("video.request_frame", nlohmann::json::object());
         }
