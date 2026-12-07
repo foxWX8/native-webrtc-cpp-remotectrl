@@ -6,9 +6,22 @@ const $ = (id) => document.getElementById(id);
 let hudHideTimer = null;
 let consentTickTimer = null;
 let toastTimer = null;
+let routeNoticeTimer = null;
+let lastNotifiedRouteKey = '';
 let hitRegionRaf = 0;
 let editingRemarkPeerId = '';
 const dirtySettingsInputs = new Set();
+
+function showRouteNotice(text, durationMs = 4500) {
+    const el = $('route-notice-pill');
+    if (!el) return;
+    el.textContent = text;
+    el.classList.add('show');
+    clearTimeout(routeNoticeTimer);
+    routeNoticeTimer = setTimeout(() => {
+        el.classList.remove('show');
+    }, durationMs);
+}
 
 function syncInputField(id, value) {
     const el = $(id);
@@ -409,6 +422,20 @@ function render(state) {
     telemetryEl.textContent =
         `${rtt} · ${fps}${mbps ? ' · ' + mbps : ''}${shortRoute}${stats.hwEncode ? ' · HW' : ''}`;
     telemetryEl.title = stats.route ? `传输路径: ${stats.route}` : '实时链路指标';
+
+    // Show transient non-blocking notice over remote video when falling back to TURN relay
+    if (!inActiveSession) {
+        lastNotifiedRouteKey = '';
+        $('route-notice-pill')?.classList.remove('show');
+    } else if (showVideoCanvas && stats.relayed) {
+        const routeKey = `${session.sessionId || session.remotePeerId}:TURN`;
+        if (lastNotifiedRouteKey !== routeKey) {
+            lastNotifiedRouteKey = routeKey;
+            showRouteNotice('P2P 打洞未成功，已自动切换至 TURN 服务器中继');
+        }
+    } else if (showVideoCanvas && stats.route && !stats.relayed) {
+        lastNotifiedRouteKey = `${session.sessionId || session.remotePeerId}:DIRECT`;
+    }
 
     $('capsule-audio-select').value = session.audioMode || 'off';
     if ($('host-live-audio')) {

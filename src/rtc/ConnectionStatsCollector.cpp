@@ -58,6 +58,33 @@ std::string readString(const nlohmann::json &obj, const char *key, const std::st
     return obj[key].get<std::string>();
 }
 
+bool isPrivateOrLocalAddress(const std::string &rawAddr)
+{
+    if (rawAddr.empty()) return false;
+    const std::string a = remote::core::toLowerAscii(remote::core::trim(rawAddr));
+    if (a.size() >= 6 && a.rfind(".local") == a.size() - 6) return true;
+    if (a.rfind("10.", 0) == 0 || a.rfind("192.168.", 0) == 0
+        || a.rfind("127.", 0) == 0 || a.rfind("169.254.", 0) == 0) {
+        return true;
+    }
+    if (a.rfind("172.", 0) == 0) {
+        const size_t dot = a.find('.', 4);
+        if (dot != std::string::npos) {
+            try {
+                const int second = std::stoi(a.substr(4, dot - 4));
+                if (second >= 16 && second <= 31) return true;
+            } catch (...) {
+            }
+        }
+    }
+    // IPv6 link-local (fe80::), ULA (fc00::/7), loopback (::1)
+    if (a == "::1" || a.rfind("fe80:", 0) == 0
+        || a.rfind("fc", 0) == 0 || a.rfind("fd", 0) == 0) {
+        return true;
+    }
+    return false;
+}
+
 } // namespace
 
 StatsSample ConnectionStatsCollector::parseReports(
@@ -215,8 +242,14 @@ StatsSample ConnectionStatsCollector::parseReports(
             candidatesById.count(localId) ? candidatesById[localId] : nlohmann::json::object();
         const nlohmann::json remoteCand =
             candidatesById.count(remoteId) ? candidatesById[remoteId] : nlohmann::json::object();
-        const std::string localType = readString(localCand, "candidateType");
-        const std::string remoteType = readString(remoteCand, "candidateType");
+        const std::string localType =
+            remote::core::toLowerAscii(readString(localCand, "candidateType"));
+        const std::string remoteType =
+            remote::core::toLowerAscii(readString(remoteCand, "candidateType"));
+        const std::string localAddr =
+            readString(localCand, "address", readString(localCand, "ip"));
+        const std::string remoteAddr =
+            readString(remoteCand, "address", readString(remoteCand, "ip"));
         std::string protocol = readString(localCand, "protocol");
         if (protocol.empty()) {
             protocol = readString(remoteCand, "protocol");
@@ -226,14 +259,16 @@ StatsSample ConnectionStatsCollector::parseReports(
             protocol = "ICE";
         }
         sample.relayed = (localType == "relay" || remoteType == "relay");
-        const bool publicDirect =
-            localType == "srflx" || localType == "prflx"
-            || remoteType == "srflx" || remoteType == "prflx";
+        const bool hasBothAddrs = !localAddr.empty() && !remoteAddr.empty();
+        const bool isLanDirect = !sample.relayed
+            && (hasBothAddrs
+                ? (isPrivateOrLocalAddress(localAddr) && isPrivateOrLocalAddress(remoteAddr))
+                : (localType == "host" && remoteType == "host"));
         sample.route = sample.relayed
             ? (protocol + " · TURN 中继")
-            : publicDirect
-              ? (protocol + " · STUN 公网直连")
-              : (protocol + " · 局域网直连");
+            : isLanDirect
+              ? (protocol + " · 局域网直连")
+              : (protocol + " · STUN 公网直连");
     }
 
     sample.mediaBytes = hasInboundVideoStats ? inboundBytes : outboundBytes;

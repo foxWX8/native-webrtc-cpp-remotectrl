@@ -112,6 +112,16 @@ html, body {
     z-index: 55; display: none;
 }
 .reconnect-pill.show { display: block; }
+.route-notice-pill {
+    position: fixed; top: 22px; left: 50%; transform: translateX(-50%) translateY(-8px);
+    padding: 8px 18px; border-radius: 999px;
+    background: rgba(176, 96, 0, 0.88); color: #FFF;
+    border: 1px solid rgba(255, 214, 102, 0.35); backdrop-filter: blur(12px);
+    font-size: 13px; font-weight: 500; white-space: nowrap;
+    pointer-events: none; z-index: 52; opacity: 0;
+    transition: opacity 0.35s ease, transform 0.35s ease;
+}
+.route-notice-pill.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 
 /* Floating Capsule */
 .capsule {
@@ -181,6 +191,7 @@ html, body {
 </div>
 
 <div id="reconnect-banner" class="reconnect-pill">网络波动，正在自动恢复画面连接...</div>
+<div id="route-notice-pill" class="route-notice-pill"></div>
 
 <div id="stage-wrap">
     <!-- muted is REQUIRED on initial load so Chrome/Edge/Safari allow zero-gesture autoplay! -->
@@ -244,7 +255,8 @@ html, body {
     let displayRev = 0, inputAllowed = true, stretch = false, audioEnabled = false, userMutedAudio = false;
     let micStream = null, micSender = null;
     let remoteAudioStream = null;
-    let hudTimer = null, statsTimer = null, iceRecoverTimer = null, firstFrameFallbackTimer = null;
+    let hudTimer = null, statsTimer = null, iceRecoverTimer = null, firstFrameFallbackTimer = null, routeNoticeTimer = null;
+    let lastRouteMode = '';
     let lastBytes = 0, lastTs = 0;
     const incomingFiles = new Map();
 
@@ -858,22 +870,49 @@ html, body {
         }
 
         let routeTag = '';
+        let routeMode = '';
+        const isPrivateIp = addr => {
+            if (!addr) return false;
+            const a = addr.toLowerCase().trim();
+            if (a.endsWith('.local') || a === '::1' || a.startsWith('fe80:') || a.startsWith('fc') || a.startsWith('fd')) return true;
+            if (a.startsWith('10.') || a.startsWith('192.168.') || a.startsWith('127.') || a.startsWith('169.254.')) return true;
+            if (a.startsWith('172.')) {
+                const seg = parseInt(a.split('.')[1], 10);
+                if (seg >= 16 && seg <= 31) return true;
+            }
+            return false;
+        };
         if (activePair) {
             if (activePair.currentRoundTripTime !== undefined) {
                 rtt = Math.round(activePair.currentRoundTripTime * 1000);
             }
             const lc = cands.get(activePair.localCandidateId);
             const rc = cands.get(activePair.remoteCandidateId);
-            const lt = lc ? lc.candidateType : '';
-            const rt = rc ? rc.candidateType : '';
+            const lt = (lc ? lc.candidateType : '').toLowerCase();
+            const rt = (rc ? rc.candidateType : '').toLowerCase();
+            const la = lc ? (lc.address || lc.ip || '') : '';
+            const ra = rc ? (rc.address || rc.ip || '') : '';
             if (lt === 'relay' || rt === 'relay') {
+                routeMode = 'TURN';
                 routeTag = ' · TURN';
-            } else if (lt === 'host' && rt === 'host') {
+            } else if ((la && ra) ? (isPrivateIp(la) && isPrivateIp(ra)) : (lt === 'host' && rt === 'host')) {
+                routeMode = 'LAN';
                 routeTag = ' · LAN';
             } else if (lt || rt) {
+                routeMode = 'P2P';
                 routeTag = ' · P2P';
             }
         }
+        if (routeMode === 'TURN' && lastRouteMode !== 'TURN') {
+            const np = $('route-notice-pill');
+            if (np) {
+                np.textContent = 'P2P 打洞未成功，已自动切换至 TURN 服务器中继';
+                np.classList.add('show');
+                clearTimeout(routeNoticeTimer);
+                routeNoticeTimer = setTimeout(() => np.classList.remove('show'), 4500);
+            }
+        }
+        if (routeMode) lastRouteMode = routeMode;
 
         const now = performance.now();
         let mbps = '';
@@ -924,7 +963,10 @@ html, body {
         clearInterval(statsTimer);
         clearTimeout(iceRecoverTimer);
         clearTimeout(firstFrameFallbackTimer);
+        clearTimeout(routeNoticeTimer);
+        lastRouteMode = '';
         $('reconnect-banner').classList.remove('show');
+        $('route-notice-pill')?.classList.remove('show');
         try { if (ctlCh) ctlCh.close(); if (rtCh) rtCh.close(); if (fileCh) fileCh.close(); if (pc) pc.close(); } catch {}
         ctlCh = rtCh = fileCh = pc = null;
         remoteDescReady = false;

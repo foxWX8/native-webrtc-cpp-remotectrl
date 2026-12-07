@@ -691,6 +691,34 @@ html.video-passthrough .brand-badge {
     100% { background-position: 200% 50%; }
 }
 
+/* Transient Video-Stage Route Fallback Notice (Non-Blocking Overlay) */
+.route-notice-pill {
+    position: absolute;
+    top: 62px;
+    left: 50%;
+    transform: translateX(-50%) translateY(-8px);
+    padding: 8px 18px;
+    border-radius: var(--radius-pill);
+    background: rgba(176, 96, 0, 0.88);
+    color: #FFFFFF;
+    border: 1px solid rgba(255, 214, 102, 0.35);
+    backdrop-filter: blur(12px);
+    box-shadow: var(--shadow-md);
+    font-size: 13px;
+    font-weight: 500;
+    letter-spacing: 0.01em;
+    white-space: nowrap;
+    pointer-events: none;
+    z-index: 45;
+    opacity: 0;
+    transition: opacity 0.35s var(--ease-standard), transform 0.35s var(--ease-standard);
+}
+
+.route-notice-pill.show {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+}
+
 /* Floating Auto-Hiding Capsule Toolbar over D3D11 Video */
 .capsule-toolbar {
     position: absolute;
