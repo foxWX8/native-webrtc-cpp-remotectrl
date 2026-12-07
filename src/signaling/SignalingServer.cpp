@@ -1087,21 +1087,22 @@ public:
                 });
             }
 
-            callerSess->enqueueJson({
-                {"v", kProtocolVersion},
-                {"type", "session.accepted"},
-                {"inviteId", inviteId},
-                {"sessionId", sessionId},
-                {"peerId", inv->calleeId},
-                {"permissions", perms},
-                {"iceServers", iceServers}
-            });
+            // Notify Host (callee) FIRST so HostSession is ready before Controller sends webrtc.offer
             sender->enqueueJson({
                 {"v", kProtocolVersion},
                 {"type", "session.accepted"},
                 {"inviteId", inviteId},
                 {"sessionId", sessionId},
                 {"peerId", inv->callerId},
+                {"permissions", perms},
+                {"iceServers", iceServers}
+            });
+            callerSess->enqueueJson({
+                {"v", kProtocolVersion},
+                {"type", "session.accepted"},
+                {"inviteId", inviteId},
+                {"sessionId", sessionId},
+                {"peerId", inv->calleeId},
                 {"permissions", perms},
                 {"iceServers", std::move(iceServers)}
             });

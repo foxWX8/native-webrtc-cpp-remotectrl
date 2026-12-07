@@ -64,8 +64,19 @@ bool isPrivateOrLocalAddress(const std::string &rawAddr)
     const std::string a = remote::core::toLowerAscii(remote::core::trim(rawAddr));
     if (a.size() >= 6 && a.rfind(".local") == a.size() - 6) return true;
     if (a.rfind("10.", 0) == 0 || a.rfind("192.168.", 0) == 0
-        || a.rfind("127.", 0) == 0 || a.rfind("169.254.", 0) == 0) {
+        || a.rfind("127.", 0) == 0 || a.rfind("169.254.", 0) == 0
+        || a.rfind("198.18.", 0) == 0 || a.rfind("198.19.", 0) == 0) {
         return true;
+    }
+    if (a.rfind("100.", 0) == 0) {
+        const size_t dot = a.find('.', 4);
+        if (dot != std::string::npos) {
+            try {
+                const int second = std::stoi(a.substr(4, dot - 4));
+                if (second >= 64 && second <= 127) return true;
+            } catch (...) {
+            }
+        }
     }
     if (a.rfind("172.", 0) == 0) {
         const size_t dot = a.find('.', 4);
@@ -261,9 +272,10 @@ StatsSample ConnectionStatsCollector::parseReports(
         sample.relayed = (localType == "relay" || remoteType == "relay");
         const bool hasBothAddrs = !localAddr.empty() && !remoteAddr.empty();
         const bool isLanDirect = !sample.relayed
-            && (hasBothAddrs
-                ? (isPrivateOrLocalAddress(localAddr) && isPrivateOrLocalAddress(remoteAddr))
-                : (localType == "host" && remoteType == "host"));
+            && ((localType == "host" && remoteType == "host")
+                || (hasBothAddrs
+                    && isPrivateOrLocalAddress(localAddr)
+                    && isPrivateOrLocalAddress(remoteAddr)));
         sample.route = sample.relayed
             ? (protocol + " · TURN 中继")
             : isLanDirect

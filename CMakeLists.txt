@@ -218,4 +218,11 @@ if(WIN32)
     target_link_libraries(remote_state_machine_test PRIVATE remote_core)
     remote_enable_warnings(remote_state_machine_test)
     webrtc_deploy_runtime(remote_state_machine_test)
+
+    add_executable(remote_webrtc_negotiation_test
+        tests/webrtc_negotiation_test.cpp
+    )
+    target_link_libraries(remote_webrtc_negotiation_test PRIVATE remote_core)
+    remote_enable_warnings(remote_webrtc_negotiation_test)
+    webrtc_deploy_runtime(remote_webrtc_negotiation_test)
 endif()

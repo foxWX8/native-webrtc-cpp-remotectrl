@@ -212,23 +212,27 @@ void AudioPipeline::attachToPeer(
 
     syncOutgoingTracks(factory, pc);
 
-    bool hasAudioTransceiver = false;
-    const auto transceivers = pc->transceivers();
-    for (size_t i = 0; i < transceivers.size(); ++i) {
-        if (transceivers[i]
-            && transceivers[i]->media_type() == libwebrtc::RTCMediaType::AUDIO) {
-            hasAudioTransceiver = true;
-            break;
+    // Only the offerer (Controller) needs to pre-create a RecvOnly audio transceiver;
+    // Host receives the audio m-line from Controller's SDP offer (avoids duplicate m=audio & extra renegotiation).
+    if (!isHost) {
+        bool hasAudioTransceiver = false;
+        const auto transceivers = pc->transceivers();
+        for (size_t i = 0; i < transceivers.size(); ++i) {
+            if (transceivers[i]
+                && transceivers[i]->media_type() == libwebrtc::RTCMediaType::AUDIO) {
+                hasAudioTransceiver = true;
+                break;
+            }
         }
-    }
-    if (!hasAudioTransceiver) {
-        const auto init = libwebrtc::RTCRtpTransceiverInit::Create(
-            libwebrtc::RTCRtpTransceiverDirection::kRecvOnly,
-            libwebrtc::vector<libwebrtc::string>(),
-            libwebrtc::vector<
-                libwebrtc::scoped_refptr<libwebrtc::RTCRtpEncodingParameters>>());
-        if (init) {
-            pc->AddTransceiver(libwebrtc::RTCMediaType::AUDIO, init);
+        if (!hasAudioTransceiver) {
+            const auto init = libwebrtc::RTCRtpTransceiverInit::Create(
+                libwebrtc::RTCRtpTransceiverDirection::kRecvOnly,
+                libwebrtc::vector<libwebrtc::string>(),
+                libwebrtc::vector<
+                    libwebrtc::scoped_refptr<libwebrtc::RTCRtpEncodingParameters>>());
+            if (init) {
+                pc->AddTransceiver(libwebrtc::RTCMediaType::AUDIO, init);
+            }
         }
     }
 }

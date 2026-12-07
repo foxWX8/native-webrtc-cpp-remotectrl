@@ -102,9 +102,25 @@ private:
     void handlePeerConnectionState(libwebrtc::RTCPeerConnectionState state);
     void sendSignalingSdp(const std::string &kind, const std::string &sdp);
     void sendSignalingIce(const std::string &mid, int mlineIndex, const std::string &candidate);
+    void flushEarlySignaling(const std::string &sessionId);
+    void armNegotiateTimeout();
     void teardownActivePeer();
     void pushSessionState();
     void appendChatEntry(const nlohmann::json &entry);
+
+    struct EarlySdp
+    {
+        std::string sessionId;
+        std::string kind;
+        std::string sdp;
+    };
+    struct EarlyIce
+    {
+        std::string sessionId;
+        std::string mid;
+        int mlineIndex = 0;
+        std::string candidate;
+    };
 
     remote::core::EventLoop &loop_;
     remote::core::Logger &logger_;
@@ -131,8 +147,11 @@ private:
     std::unique_ptr<HostSession> host_;
 
     remote::core::EventLoop::TaskId inviteTimer_ = 0;
+    remote::core::EventLoop::TaskId negotiateTimer_ = 0;
     remote::core::EventLoop::TaskId reconnectTimer_ = 0;
     remote::core::EventLoop::TaskId peerDropCheckTimer_ = 0;
+    std::vector<EarlySdp> earlySdps_;
+    std::vector<EarlyIce> earlyIces_;
     nlohmann::json lastStats_ = nlohmann::json::object();
     std::deque<nlohmann::json> chatHistory_;
     EventPushCallback onEventPush_;

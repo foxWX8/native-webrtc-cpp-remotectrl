@@ -319,34 +319,42 @@ void PeerSession::preferCodecs(
     const std::vector<std::string> &orderedMimeTypes)
 {
     if (!pc_ || !factory_ || orderedMimeTypes.empty()) return;
-    const auto caps = factory_->GetRtpSenderCapabilities(mediaType);
-    if (!caps) return;
-    const auto codecs = caps->codecs();
-    std::vector<libwebrtc::scoped_refptr<libwebrtc::RTCRtpCodecCapability>> ordered;
-    std::vector<bool> picked(codecs.size(), false);
 
-    for (const auto &targetMime : orderedMimeTypes) {
-        for (size_t i = 0; i < codecs.size(); ++i) {
-            if (!picked[i] && codecs[i]
-                && equalsIgnoreCase(codecs[i]->mime_type().std_string(), targetMime.c_str())) {
-                ordered.push_back(codecs[i]);
-                picked[i] = true;
+    auto buildOrdered = [&](const libwebrtc::scoped_refptr<libwebrtc::RTCRtpCapabilities> &caps) {
+        std::vector<libwebrtc::scoped_refptr<libwebrtc::RTCRtpCodecCapability>> ordered;
+        if (!caps) return ordered;
+        const auto codecs = caps->codecs();
+        std::vector<bool> picked(codecs.size(), false);
+        for (const auto &targetMime : orderedMimeTypes) {
+            for (size_t i = 0; i < codecs.size(); ++i) {
+                if (!picked[i] && codecs[i]
+                    && equalsIgnoreCase(codecs[i]->mime_type().std_string(), targetMime.c_str())) {
+                    ordered.push_back(codecs[i]);
+                    picked[i] = true;
+                }
             }
         }
-    }
-    if (ordered.empty()) return;
-    for (size_t i = 0; i < codecs.size(); ++i) {
-        if (!picked[i] && codecs[i]) {
-            ordered.push_back(codecs[i]);
+        if (ordered.empty()) return ordered;
+        for (size_t i = 0; i < codecs.size(); ++i) {
+            if (!picked[i] && codecs[i]) {
+                ordered.push_back(codecs[i]);
+            }
         }
-    }
-    const libwebrtc::vector<
-        libwebrtc::scoped_refptr<libwebrtc::RTCRtpCodecCapability>> prefs(ordered);
+        return ordered;
+    };
+
+    const auto senderOrdered = buildOrdered(factory_->GetRtpSenderCapabilities(mediaType));
+    const auto recvOrdered = buildOrdered(factory_->GetRtpReceiverCapabilities(mediaType));
     const auto transceivers = pc_->transceivers();
     for (size_t i = 0; i < transceivers.size(); ++i) {
-        if (transceivers[i] && transceivers[i]->media_type() == mediaType) {
-            transceivers[i]->SetCodecPreferences(prefs);
-        }
+        if (!transceivers[i] || transceivers[i]->media_type() != mediaType) continue;
+        const bool isRecvOnly =
+            transceivers[i]->direction() == libwebrtc::RTCRtpTransceiverDirection::kRecvOnly;
+        const auto &chosen = (isRecvOnly && !recvOrdered.empty()) ? recvOrdered : senderOrdered;
+        if (chosen.empty()) continue;
+        const libwebrtc::vector<
+            libwebrtc::scoped_refptr<libwebrtc::RTCRtpCodecCapability>> prefs(chosen);
+        transceivers[i]->SetCodecPreferences(prefs);
     }
 }
 

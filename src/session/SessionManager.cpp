@@ -216,6 +216,8 @@ void SessionManager::disconnectSession(const std::string &reason, bool notifyPee
 {
     loop_.cancelTimer(inviteTimer_);
     inviteTimer_ = 0;
+    loop_.cancelTimer(negotiateTimer_);
+    negotiateTimer_ = 0;
     loop_.cancelTimer(reconnectTimer_);
     reconnectTimer_ = 0;
     loop_.cancelTimer(peerDropCheckTimer_);
@@ -507,12 +509,16 @@ void SessionManager::onSignalingMessage(const nlohmann::json &message)
         if (role_ == SessionRole::Controller
             && stateMachine_.state() == SessionState::Inviting) {
             stateMachine_.apply(SessionEvent::InviteAccepted, "对方已同意，正在建立加密媒体流");
-            startControllerSession(sid, peer, perms, effectiveIce);
+            if (!startControllerSession(sid, peer, perms, effectiveIce)) {
+                disconnectSession("启动主控端媒体引擎失败", true);
+            }
         } else if (role_ == SessionRole::Host) {
             if (stateMachine_.state() == SessionState::AwaitingConsent) {
                 stateMachine_.apply(SessionEvent::ConsentGranted, "已授权连接，正在建立媒体流");
             }
-            startHostSession(sid, peer, perms, effectiveIce);
+            if (!startHostSession(sid, peer, perms, effectiveIce)) {
+                disconnectSession("启动被控端媒体引擎失败", true);
+            }
         }
         return;
     }
@@ -587,8 +593,16 @@ void SessionManager::onSignalingMessage(const nlohmann::json &message)
         if (!activeSessionId_.empty() && !sid.empty() && sid != activeSessionId_) {
             return;
         }
-        if (controller_) controller_->handleRemoteSdp("offer", sdp);
-        if (host_) host_->handleRemoteSdp("offer", sdp);
+        if (controller_) {
+            controller_->handleRemoteSdp("offer", sdp);
+        } else if (host_) {
+            host_->handleRemoteSdp("offer", sdp);
+        } else if (!SessionStateMachine::isTerminalOrIdle(stateMachine_.state())
+                   && earlySdps_.size() < 8) {
+            // Buffer early offer arriving before local session.accepted / HostSession startup completes
+            earlySdps_.push_back({sid, "offer", sdp});
+            logger_.info("Signaling", "已缓存提前到达的 SDP Offer，等待本地会话就绪");
+        }
         return;
     }
 
@@ -598,8 +612,14 @@ void SessionManager::onSignalingMessage(const nlohmann::json &message)
         if (!activeSessionId_.empty() && !sid.empty() && sid != activeSessionId_) {
             return;
         }
-        if (controller_) controller_->handleRemoteSdp("answer", sdp);
-        if (host_) host_->handleRemoteSdp("answer", sdp);
+        if (controller_) {
+            controller_->handleRemoteSdp("answer", sdp);
+        } else if (host_) {
+            host_->handleRemoteSdp("answer", sdp);
+        } else if (!SessionStateMachine::isTerminalOrIdle(stateMachine_.state())
+                   && earlySdps_.size() < 8) {
+            earlySdps_.push_back({sid, "answer", sdp});
+        }
         return;
     }
 
@@ -615,8 +635,14 @@ void SessionManager::onSignalingMessage(const nlohmann::json &message)
             message.contains("mlineIndex") ? message.value("mlineIndex", 0)
                                            : message.value("sdpMLineIndex", 0);
         const std::string cand = message.value("candidate", std::string{});
-        if (controller_) controller_->handleRemoteIce(mid, mline, cand);
-        if (host_) host_->handleRemoteIce(mid, mline, cand);
+        if (controller_) {
+            controller_->handleRemoteIce(mid, mline, cand);
+        } else if (host_) {
+            host_->handleRemoteIce(mid, mline, cand);
+        } else if (!SessionStateMachine::isTerminalOrIdle(stateMachine_.state())
+                   && earlyIces_.size() < 64) {
+            earlyIces_.push_back({sid, mid, mline, cand});
+        }
     }
 }
 
@@ -712,6 +738,8 @@ bool SessionManager::startControllerSession(
         controller_.reset();
         return false;
     }
+    armNegotiateTimeout();
+    flushEarlySignaling(sessionId);
     pushSessionState();
     return true;
 }
@@ -732,6 +760,8 @@ bool SessionManager::startHostSession(
         host_.reset();
         return false;
     }
+    armNegotiateTimeout();
+    flushEarlySignaling(sessionId);
     pushSessionState();
     return true;
 }
@@ -781,6 +811,8 @@ void SessionManager::handleIceState(libwebrtc::RTCIceConnectionState state)
 {
     if (state == libwebrtc::RTCIceConnectionStateConnected
         || state == libwebrtc::RTCIceConnectionStateCompleted) {
+        loop_.cancelTimer(negotiateTimer_);
+        negotiateTimer_ = 0;
         loop_.cancelTimer(reconnectTimer_);
         reconnectTimer_ = 0;
         if (stateMachine_.state() == SessionState::Negotiating) {
@@ -810,6 +842,8 @@ void SessionManager::handleIceState(libwebrtc::RTCIceConnectionState state)
 void SessionManager::handlePeerConnectionState(libwebrtc::RTCPeerConnectionState state)
 {
     if (state == libwebrtc::RTCPeerConnectionStateConnected) {
+        loop_.cancelTimer(negotiateTimer_);
+        negotiateTimer_ = 0;
         if (stateMachine_.state() == SessionState::Negotiating) {
             stateMachine_.apply(SessionEvent::TransportConnected, "远控连接已就绪");
         }
@@ -858,8 +892,45 @@ void SessionManager::sendSignalingIce(
     }
 }
 
+void SessionManager::flushEarlySignaling(const std::string &sessionId)
+{
+    auto sdps = std::exchange(earlySdps_, {});
+    for (const auto &item : sdps) {
+        if (!sessionId.empty() && !item.sessionId.empty() && item.sessionId != sessionId) {
+            continue;
+        }
+        if (controller_) controller_->handleRemoteSdp(item.kind, item.sdp);
+        if (host_) host_->handleRemoteSdp(item.kind, item.sdp);
+    }
+
+    auto ices = std::exchange(earlyIces_, {});
+    for (const auto &item : ices) {
+        if (!sessionId.empty() && !item.sessionId.empty() && item.sessionId != sessionId) {
+            continue;
+        }
+        if (controller_) controller_->handleRemoteIce(item.mid, item.mlineIndex, item.candidate);
+        if (host_) host_->handleRemoteIce(item.mid, item.mlineIndex, item.candidate);
+    }
+}
+
+void SessionManager::armNegotiateTimeout()
+{
+    loop_.cancelTimer(negotiateTimer_);
+    negotiateTimer_ = loop_.postDelayed(25'000, [this]() {
+        negotiateTimer_ = 0;
+        if (stateMachine_.state() == SessionState::Negotiating) {
+            logger_.error("RTC", "媒体流协商超时 (25s)，自动重置会话");
+            disconnectSession("建立加密媒体流超时，请检查网络或重试", true);
+        }
+    });
+}
+
 void SessionManager::teardownActivePeer()
 {
+    loop_.cancelTimer(negotiateTimer_);
+    negotiateTimer_ = 0;
+    earlySdps_.clear();
+    earlyIces_.clear();
     if (controller_) {
         controller_->stop();
         controller_.reset();
