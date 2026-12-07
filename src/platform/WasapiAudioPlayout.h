@@ -30,6 +30,8 @@ public:
 private:
     void playoutLoop();
 
+    std::mutex lifecycleMutex_;
+    bool threadStarted_ = false;
     std::atomic_bool stopRequested_{false};
     std::atomic_bool running_{false};
     std::atomic_bool muted_{false};
@@ -38,6 +40,9 @@ private:
     std::mutex queueMutex_;
     // Stereo float32 frames resampled to device mix rate (pairs of L, R)
     std::deque<float> fifo_;
+    bool primed_ = false;
+    float lastL_ = 0.0f;
+    float lastR_ = 0.0f;
     std::atomic<int> deviceSampleRate_{48000};
 };
 

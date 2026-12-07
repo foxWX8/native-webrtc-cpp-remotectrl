@@ -53,22 +53,34 @@ WasapiAudioPlayout::~WasapiAudioPlayout()
 
 bool WasapiAudioPlayout::start()
 {
-    if (running_.load()) return true;
-    stop();
+    std::lock_guard lock(lifecycleMutex_);
+    if (threadStarted_) return true;
     stopRequested_.store(false);
+    threadStarted_ = true;
     worker_ = std::thread(&WasapiAudioPlayout::playoutLoop, this);
     return true;
 }
 
 void WasapiAudioPlayout::stop()
 {
-    stopRequested_.store(true);
-    if (worker_.joinable()) {
-        worker_.join();
+    std::thread toJoin;
+    {
+        std::lock_guard lock(lifecycleMutex_);
+        stopRequested_.store(true);
+        if (worker_.joinable()) {
+            toJoin = std::move(worker_);
+        }
+        threadStarted_ = false;
+    }
+    if (toJoin.joinable()) {
+        toJoin.join();
     }
     running_.store(false);
     std::lock_guard lock(queueMutex_);
     fifo_.clear();
+    primed_ = false;
+    lastL_ = 0.0f;
+    lastR_ = 0.0f;
 }
 
 void WasapiAudioPlayout::pushPcm(
@@ -77,19 +89,19 @@ void WasapiAudioPlayout::pushPcm(
     if (!interleaved || frames == 0 || sampleRate <= 0 || muted_.load(std::memory_order_relaxed)) {
         return;
     }
-    if (!running_.load(std::memory_order_relaxed)) {
-        start();
-    }
+    start();
 
     const int dstRate = (std::max)(8000, deviceSampleRate_.load(std::memory_order_relaxed));
     const double ratio = static_cast<double>(sampleRate) / static_cast<double>(dstRate);
     const size_t outFrames = (std::max)(size_t{1}, static_cast<size_t>(std::lround(frames / ratio)));
 
     std::lock_guard lock(queueMutex_);
-    // Cap jitter buffer at ~160ms so audio never builds up lag during video editing!
-    const size_t maxFloats = static_cast<size_t>(dstRate) * 2 * 160 / 1000;
+    // Cap jitter buffer at ~200ms so audio stays lip-synced during video editing.
+    // Always trim an EVEN count of floats so Left/Right stereo channels never swap!
+    const size_t maxFloats = (static_cast<size_t>(dstRate) * 2 * 200 / 1000) & ~size_t{1};
+    const size_t targetFloats = (static_cast<size_t>(dstRate) * 2 * 60 / 1000) & ~size_t{1};
     if (fifo_.size() > maxFloats) {
-        const size_t trimCount = fifo_.size() - (maxFloats / 2);
+        const size_t trimCount = (fifo_.size() - targetFloats) & ~size_t{1};
         fifo_.erase(fifo_.begin(), fifo_.begin() + static_cast<std::ptrdiff_t>(trimCount));
     }
 
@@ -146,7 +158,7 @@ void WasapiAudioPlayout::playoutLoop()
         deviceSampleRate_.store(static_cast<int>(mixFmt->nSamplesPerSec), std::memory_order_relaxed);
         hr = client->Initialize(
             AUDCLNT_SHAREMODE_SHARED, 0,
-            400'000, // 40 ms shared buffer
+            600'000, // 60 ms shared buffer
             0, mixFmt, nullptr);
     }
     if (SUCCEEDED(hr)) {
@@ -165,46 +177,95 @@ void WasapiAudioPlayout::playoutLoop()
         const int outChannels = (std::max)(1, static_cast<int>(mixFmt->nChannels));
         const bool isFloat = isFloatMix(mixFmt);
         const int bits = mixFmt->wBitsPerSample;
+        const int rate = (std::max)(8000, static_cast<int>(mixFmt->nSamplesPerSec));
+        const size_t prefillFloats = (static_cast<size_t>(rate) * 2 * 40 / 1000) & ~size_t{1}; // 40ms jitter buffer
+        const UINT32 lowWaterFrames = static_cast<UINT32>((std::max)(120, rate / 100)); // 10ms
 
         while (!stopRequested_.load()) {
             UINT32 padding = 0;
             if (FAILED(client->GetCurrentPadding(&padding))) {
-                Sleep(10);
+                Sleep(5);
                 continue;
             }
             const UINT32 avail = (bufferFrames > padding) ? (bufferFrames - padding) : 0;
-            if (avail < 240) {
-                Sleep(5);
-                continue;
-            }
-
-            BYTE *dst = nullptr;
-            if (FAILED(render->GetBuffer(avail, &dst)) || !dst) {
-                Sleep(5);
+            if (avail < 120) {
+                Sleep(3);
                 continue;
             }
 
             const bool muteNow = muted_.load(std::memory_order_relaxed);
             std::vector<float> chunk;
+            UINT32 framesToWrite = 0;
+            bool fadeOutUnderrun = false;
+
             {
                 std::lock_guard lock(queueMutex_);
-                const size_t wanted = static_cast<size_t>(avail) * 2;
-                const size_t take = (std::min)(wanted, fifo_.size());
-                chunk.reserve(wanted);
-                for (size_t i = 0; i < take; ++i) {
-                    chunk.push_back(fifo_.front());
-                    fifo_.pop_front();
-                }
-                while (chunk.size() < wanted) {
-                    chunk.push_back(0.0f);
+                if (muteNow) {
+                    fifo_.clear();
+                    primed_ = false;
+                } else {
+                    if (!primed_ && fifo_.size() >= prefillFloats) {
+                        primed_ = true;
+                    }
+                    const size_t availFifoFrames = fifo_.size() / 2;
+                    if (primed_ && availFifoFrames > 0) {
+                        framesToWrite = static_cast<UINT32>(
+                            (std::min)(static_cast<size_t>(avail), availFifoFrames));
+                        // If hardware still has >10ms queued and we only have a tiny fragment, wait for next packet
+                        if (framesToWrite < 120 && padding >= lowWaterFrames) {
+                            framesToWrite = 0;
+                        } else {
+                            chunk.resize(static_cast<size_t>(framesToWrite) * 2);
+                            for (size_t i = 0; i < chunk.size(); ++i) {
+                                chunk[i] = fifo_.front();
+                                fifo_.pop_front();
+                            }
+                            lastL_ = chunk[chunk.size() - 2];
+                            lastR_ = chunk[chunk.size() - 1];
+                        }
+                    } else if (padding < lowWaterFrames) {
+                        // Hardware buffer is nearly empty & no packet ready: write a short smooth
+                        // fade-to-zero slice instead of hard zero-padding the whole buffer!
+                        framesToWrite = (std::min)(avail, lowWaterFrames);
+                        fadeOutUnderrun = true;
+                        primed_ = false;
+                    }
                 }
             }
 
+            if (framesToWrite == 0) {
+                Sleep(3);
+                continue;
+            }
+
+            BYTE *dst = nullptr;
+            if (FAILED(render->GetBuffer(framesToWrite, &dst)) || !dst) {
+                Sleep(3);
+                continue;
+            }
+
             if (muteNow) {
-                std::memset(dst, 0, static_cast<size_t>(avail) * mixFmt->nBlockAlign);
+                std::memset(dst, 0, static_cast<size_t>(framesToWrite) * mixFmt->nBlockAlign);
+            } else if (fadeOutUnderrun) {
+                if (isFloat && bits == 32) {
+                    auto *fDst = reinterpret_cast<float *>(dst);
+                    const UINT32 ramp = (std::min)(framesToWrite, UINT32{96});
+                    for (UINT32 f = 0; f < framesToWrite; ++f) {
+                        const float g = (f < ramp) ? (1.0f - static_cast<float>(f + 1) / static_cast<float>(ramp)) : 0.0f;
+                        const float l = lastL_ * g;
+                        const float r = lastR_ * g;
+                        for (int ch = 0; ch < outChannels; ++ch) {
+                            fDst[f * outChannels + ch] = (ch == 0) ? l : (ch == 1 ? r : 0.0f);
+                        }
+                    }
+                } else {
+                    std::memset(dst, 0, static_cast<size_t>(framesToWrite) * mixFmt->nBlockAlign);
+                }
+                lastL_ = 0.0f;
+                lastR_ = 0.0f;
             } else if (isFloat && bits == 32) {
                 auto *fDst = reinterpret_cast<float *>(dst);
-                for (UINT32 f = 0; f < avail; ++f) {
+                for (UINT32 f = 0; f < framesToWrite; ++f) {
                     const float l = chunk[f * 2];
                     const float r = chunk[f * 2 + 1];
                     for (int ch = 0; ch < outChannels; ++ch) {
@@ -213,7 +274,7 @@ void WasapiAudioPlayout::playoutLoop()
                 }
             } else if (bits == 16) {
                 auto *sDst = reinterpret_cast<int16_t *>(dst);
-                for (UINT32 f = 0; f < avail; ++f) {
+                for (UINT32 f = 0; f < framesToWrite; ++f) {
                     const int16_t l = static_cast<int16_t>(std::clamp(chunk[f * 2] * 32767.0f, -32768.0f, 32767.0f));
                     const int16_t r = static_cast<int16_t>(std::clamp(chunk[f * 2 + 1] * 32767.0f, -32768.0f, 32767.0f));
                     for (int ch = 0; ch < outChannels; ++ch) {
@@ -221,10 +282,10 @@ void WasapiAudioPlayout::playoutLoop()
                     }
                 }
             } else {
-                std::memset(dst, 0, static_cast<size_t>(avail) * mixFmt->nBlockAlign);
+                std::memset(dst, 0, static_cast<size_t>(framesToWrite) * mixFmt->nBlockAlign);
             }
 
-            render->ReleaseBuffer(avail, 0);
+            render->ReleaseBuffer(framesToWrite, 0);
         }
         client->Stop();
     }

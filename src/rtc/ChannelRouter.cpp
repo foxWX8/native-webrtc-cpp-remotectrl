@@ -111,7 +111,7 @@ bool ChannelRouter::createCallerChannels(
     bindSlot(Slot::File, pc->CreateDataChannel(libwebrtc::string("file"), &fileInit));
 
     libwebrtc::RTCDataChannelInit audioInit;
-    audioInit.ordered = false;
+    audioInit.ordered = true;
     audioInit.reliable = false;
     audioInit.maxRetransmits = 0;
     audioInit.protocol = libwebrtc::string("remotectrl.audio.v2");

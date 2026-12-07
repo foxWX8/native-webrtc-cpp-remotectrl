@@ -83,6 +83,30 @@ inline int16_t decodeSample(uint8_t nibble, ChannelState &st)
     return static_cast<int16_t>(st.predictor);
 }
 
+inline int estimateInitialStepIndex(
+    const int16_t *pcm, int channels, int ch, size_t frames)
+{
+    if (!pcm || frames < 2) return 0;
+    const size_t probeFrames = (std::min)(frames, size_t{12});
+    int maxDiff = 0;
+    for (size_t f = 1; f < probeFrames; ++f) {
+        const int a = pcm[(f - 1) * static_cast<size_t>(channels) + ch];
+        const int b = pcm[f * static_cast<size_t>(channels) + ch];
+        const int d = (a > b) ? (a - b) : (b - a);
+        if (d > maxDiff) maxDiff = d;
+    }
+    // Find closest step table entry so loud transients don't suffer 50Hz slope-overload buzz
+    int bestIdx = 0;
+    for (int i = 0; i < 89; ++i) {
+        if (kStepTable[static_cast<size_t>(i)] >= maxDiff / 2) {
+            bestIdx = i;
+            break;
+        }
+        bestIdx = i;
+    }
+    return bestIdx;
+}
+
 // Encodes interleaved int16 PCM (1 or 2 channels) into a self-contained packet.
 // Each packet carries its own initial predictor/stepIndex so UDP packet loss never desyncs audio!
 inline std::vector<uint8_t> encodePacket(
@@ -92,7 +116,11 @@ inline std::vector<uint8_t> encodePacket(
 
     ChannelState st[2]{};
     st[0].predictor = pcm[0];
+    st[0].stepIndex = estimateInitialStepIndex(pcm, channels, 0, frames);
     st[1].predictor = (channels == 2) ? pcm[1] : pcm[0];
+    st[1].stepIndex = (channels == 2)
+        ? estimateInitialStepIndex(pcm, channels, 1, frames)
+        : st[0].stepIndex;
 
     const size_t dataNibbles = (frames > 1 ? (frames - 1) : 0) * static_cast<size_t>(channels);
     const size_t payloadBytes = (dataNibbles + 1) / 2;
