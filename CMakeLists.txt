@@ -87,10 +87,13 @@ if(WIN32)
         src/core/Types.h
 
         # Platform Layer
+        src/platform/AudioCodec.h
         src/platform/ClipboardMonitor.cpp
         src/platform/ClipboardMonitor.h
         src/platform/InputInjector.cpp
         src/platform/InputInjector.h
+        src/platform/WasapiAudioPlayout.cpp
+        src/platform/WasapiAudioPlayout.h
         src/platform/WasapiLoopbackCapture.cpp
         src/platform/WasapiLoopbackCapture.h
         src/platform/WindowsBackdrop.cpp

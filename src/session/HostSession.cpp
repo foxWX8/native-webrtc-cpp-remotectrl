@@ -49,6 +49,10 @@ HostSession::HostSession(
             }
         });
 
+    router_.setAudioBinaryHandler([this](const uint8_t *data, size_t size) {
+        audioPipeline_.handleIncomingSystemAudio(data, size);
+    });
+
     fileChannel_.setProgressCallback([this](const nlohmann::json &ev) {
         if (callbacks_.onFileProgress) {
             callbacks_.onFileProgress(ev);
@@ -95,6 +99,15 @@ bool HostSession::start()
         inputInjector_.setTargetDisplay(capturePipeline_.selectedDisplay());
     }
 
+    const auto alive = alive_;
+    audioPipeline_.setOutgoingAudioPacketCallback(
+        [this, alive](std::vector<uint8_t> pkt) {
+            loop_.post([this, alive, pkt = std::move(pkt)]() {
+                if (alive->load()) {
+                    router_.sendAudioBinary(pkt.data(), pkt.size());
+                }
+            });
+        });
     audioPipeline_.attachToPeer(factory_, peer_->pc(), /*isHost=*/true);
 
     if (permissions_.screen) {

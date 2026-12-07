@@ -2,6 +2,8 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <cstdint>
+#include <functional>
 #include <mutex>
 #include <thread>
 
@@ -10,8 +12,12 @@
 class WasapiLoopbackCapture
 {
 public:
+    using PcmCallback = std::function<void(
+        const int16_t *interleaved, int sampleRate, int channels, size_t frames)>;
+
     explicit WasapiLoopbackCapture(
         libwebrtc::scoped_refptr<libwebrtc::RTCAudioSource> source);
+    explicit WasapiLoopbackCapture(PcmCallback onPcm);
     ~WasapiLoopbackCapture();
 
     bool start();
@@ -22,6 +28,7 @@ private:
     void captureLoop();
 
     libwebrtc::scoped_refptr<libwebrtc::RTCAudioSource> source_;
+    PcmCallback onPcm_;
     std::atomic_bool stopRequested_{false};
     std::atomic_bool running_{false};
     std::thread captureThread_;
