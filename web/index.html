@@ -186,6 +186,15 @@
                                     <span>当前共享屏幕</span>
                                     <select id="host-live-display" class="field-input"></select>
                                 </div>
+                                <div class="setting-row">
+                                    <span>本机声音共享与语音</span>
+                                    <select id="host-live-audio" class="field-input">
+                                        <option value="system">共享系统声音（剪辑推荐）</option>
+                                        <option value="both">系统声音 + 麦克风对话</option>
+                                        <option value="microphone">仅麦克风对话</option>
+                                        <option value="off">静音</option>
+                                    </select>
+                                </div>
                             </div>
 
                             <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:4px;">
@@ -200,10 +209,11 @@
                         <div id="capsule-telemetry" class="telemetry-badge">-- ms · -- fps</div>
                         <select id="capsule-display-select" class="capsule-select" title="切换远端显示器"></select>
                         <select id="capsule-quality-select" class="capsule-select" title="实时画质与帧率"></select>
-                        <select id="capsule-audio-select" class="capsule-select" title="音频传输模式">
+                        <select id="capsule-audio-select" class="capsule-select" title="本机语音与音频模式">
                             <option value="off">麦克风: 关</option>
-                            <option value="system">共享系统声</option>
-                            <option value="microphone">共享麦克风</option>
+                            <option value="microphone">开麦语音对话</option>
+                            <option value="system">共享本机系统声</option>
+                            <option value="both">系统声 + 语音</option>
                         </select>
                         <button type="button" id="btn-capsule-scale" class="chip-btn" title="切换画面比例">等比</button>
                         <button type="button" id="btn-capsule-chat" class="chip-btn" title="聊天与文件传输">协作</button>

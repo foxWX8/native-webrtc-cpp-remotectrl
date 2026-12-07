@@ -307,7 +307,11 @@ bool SessionManager::setQualityPreset(const std::string &preset)
 
 bool SessionManager::setAudioMode(const std::string &mode)
 {
-    if (!audioPipeline_.setSourceMode(mode)) {
+    libwebrtc::scoped_refptr<libwebrtc::RTCPeerConnection> activePc;
+    if (host_) activePc = host_->peerConnection();
+    else if (controller_) activePc = controller_->peerConnection();
+
+    if (!audioPipeline_.applyLiveMode(factory_, activePc, mode)) {
         return false;
     }
     pushSessionState();

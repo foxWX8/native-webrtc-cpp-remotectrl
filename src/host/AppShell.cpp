@@ -154,6 +154,7 @@ bool AppShell::createAndShow(HINSTANCE instance, int cmdShow)
         const remote::core::Rect &stage,
         bool visible,
         std::vector<remote::core::Rect> overlays) {
+        const bool becameVisible = !videoVisible_ && visible;
         videoStage_ = stage;
         videoVisible_ = visible;
         overlayRects_ = std::move(overlays);
@@ -164,6 +165,9 @@ bool AppShell::createAndShow(HINSTANCE instance, int cmdShow)
             stage.x, stage.y,
             (std::max)(1, stage.width), (std::max)(1, stage.height),
             visible);
+        if (becameVisible && hwnd_ && sessions_ && sessions_->isControllingRemote()) {
+            SetFocus(hwnd_);
+        }
     };
 
     rpc_ = std::make_unique<RpcBridge>(

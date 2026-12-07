@@ -95,7 +95,7 @@ bool HostSession::start()
         inputInjector_.setTargetDisplay(capturePipeline_.selectedDisplay());
     }
 
-    audioPipeline_.attachToPeer(factory_, peer_->pc());
+    audioPipeline_.attachToPeer(factory_, peer_->pc(), /*isHost=*/true);
 
     if (permissions_.screen) {
         std::string captureErr;

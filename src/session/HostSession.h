@@ -64,6 +64,10 @@ public:
         return permissions_;
     }
     bool controlReady() const noexcept { return router_.controlReady(); }
+    libwebrtc::scoped_refptr<libwebrtc::RTCPeerConnection> peerConnection() const noexcept
+    {
+        return peer_ ? peer_->pc() : nullptr;
+    }
 
     nlohmann::json statsJson() const;
 

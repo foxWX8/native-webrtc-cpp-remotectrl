@@ -411,6 +411,9 @@ function render(state) {
     telemetryEl.title = stats.route ? `传输路径: ${stats.route}` : '实时链路指标';
 
     $('capsule-audio-select').value = session.audioMode || 'off';
+    if ($('host-live-audio')) {
+        $('host-live-audio').value = session.audioMode || 'system';
+    }
     $('btn-capsule-scale').textContent = session.stretchToFill ? '铺满' : '等比';
     $('btn-capsule-fullscreen').textContent = state.window.fullscreen ? '退出全屏' : '全屏';
 
@@ -605,6 +608,11 @@ function bindEvents() {
     $('host-live-display').addEventListener('change', (e) => {
         rpc.call('session.selectDisplay', { index: Number(e.target.value) }).catch((err) => showToast(err.message));
     });
+    $('host-live-audio')?.addEventListener('change', (e) => {
+        rpc.call('session.setAudio', { mode: e.target.value })
+            .then(() => showToast('本机音频共享模式已切换'))
+            .catch((err) => showToast(err.message));
+    });
 
     // Host & Settings View Controls
     $('chk-default-input').addEventListener('change', (e) => {
@@ -763,6 +771,64 @@ function bindEvents() {
     };
     $('btn-consent-accept').addEventListener('click', () => replyConsent(true));
     $('btn-consent-reject').addEventListener('click', () => replyConsent(false));
+
+    // Fallback Keyboard Forwarding when WebView2 has Chromium focus during active control
+    const DESKTOP_KEY_MAP = {
+        Escape:[0x01,0x1B,0], Digit1:[0x02,0x31,0], Digit2:[0x03,0x32,0], Digit3:[0x04,0x33,0],
+        Digit4:[0x05,0x34,0], Digit5:[0x06,0x35,0], Digit6:[0x07,0x36,0], Digit7:[0x08,0x37,0],
+        Digit8:[0x09,0x38,0], Digit9:[0x0A,0x39,0], Digit0:[0x0B,0x30,0], Minus:[0x0C,0xBD,0],
+        Equal:[0x0D,0xBB,0], Backspace:[0x0E,0x08,0], Tab:[0x0F,0x09,0],
+        KeyQ:[0x10,0x51,0], KeyW:[0x11,0x57,0], KeyE:[0x12,0x45,0], KeyR:[0x13,0x52,0],
+        KeyT:[0x14,0x54,0], KeyY:[0x15,0x59,0], KeyU:[0x16,0x55,0], KeyI:[0x17,0x49,0],
+        KeyO:[0x18,0x4F,0], KeyP:[0x19,0x50,0], BracketLeft:[0x1A,0xDB,0], BracketRight:[0x1B,0xDD,0],
+        Enter:[0x1C,0x0D,0], ControlLeft:[0x1D,0xA2,0], ControlRight:[0x1D,0xA3,1],
+        KeyA:[0x1E,0x41,0], KeyS:[0x1F,0x53,0], KeyD:[0x20,0x44,0], KeyF:[0x21,0x46,0],
+        KeyG:[0x22,0x47,0], KeyH:[0x23,0x48,0], KeyJ:[0x24,0x4A,0], KeyK:[0x25,0x4B,0],
+        KeyL:[0x26,0x4C,0], Semicolon:[0x27,0xBA,0], Quote:[0x28,0xDE,0], Backquote:[0x29,0xC0,0],
+        ShiftLeft:[0x2A,0xA0,0], Backslash:[0x2B,0xDC,0],
+        KeyZ:[0x2C,0x5A,0], KeyX:[0x2D,0x58,0], KeyC:[0x2E,0x43,0], KeyV:[0x2F,0x56,0],
+        KeyB:[0x30,0x42,0], KeyN:[0x31,0x4E,0], KeyM:[0x32,0x4D,0], Comma:[0x33,0xBC,0],
+        Period:[0x34,0xBE,0], Slash:[0x35,0xBF,0], ShiftRight:[0x36,0xA1,0],
+        AltLeft:[0x38,0xA4,0], AltRight:[0x38,0xA5,1], Space:[0x39,0x20,0], CapsLock:[0x3A,0x14,0],
+        F1:[0x3B,0x70,0], F2:[0x3C,0x71,0], F3:[0x3D,0x72,0], F4:[0x3E,0x73,0],
+        F5:[0x3F,0x74,0], F6:[0x40,0x75,0], F7:[0x41,0x76,0], F8:[0x42,0x77,0],
+        F9:[0x43,0x78,0], F10:[0x44,0x79,0], F11:[0x57,0x7A,0], F12:[0x58,0x7B,0],
+        Home:[0x47,0x24,1], ArrowUp:[0x48,0x26,1], PageUp:[0x49,0x21,1],
+        ArrowLeft:[0x4B,0x25,1], ArrowRight:[0x4D,0x27,1], End:[0x4F,0x23,1],
+        ArrowDown:[0x50,0x28,1], PageDown:[0x51,0x22,1], Insert:[0x52,0x2D,1], Delete:[0x53,0x2E,1],
+        MetaLeft:[0x5B,0x5B,1], MetaRight:[0x5C,0x5C,1],
+        Numpad0:[0x52,0x60,0], Numpad1:[0x4F,0x61,0], Numpad2:[0x50,0x62,0], Numpad3:[0x51,0x63,0],
+        Numpad4:[0x4B,0x64,0], Numpad5:[0x4C,0x65,0], Numpad6:[0x4D,0x66,0], Numpad7:[0x47,0x67,0],
+        Numpad8:[0x48,0x68,0], Numpad9:[0x49,0x69,0], NumpadAdd:[0x4E,0x6B,0], NumpadSubtract:[0x4A,0x6D,0],
+        NumpadMultiply:[0x37,0x6A,0], NumpadDivide:[0x35,0x6F,1], NumpadEnter:[0x1C,0x0D,1], NumpadDecimal:[0x53,0x6E,0]
+    };
+    const forwardWebKey = (e, down) => {
+        const s = store.state;
+        if (s.activeView !== 'session' || s.session.role !== 'controller') return;
+        if (s.session.state !== 'connected' && s.session.state !== 'reconnecting') return;
+        const tag = document.activeElement?.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+        if (down && e.ctrlKey && e.shiftKey && e.code === 'KeyX') {
+            rpc.call('session.releaseInputs');
+            return;
+        }
+        if (down && e.code === 'F11') {
+            e.preventDefault();
+            rpc.call('window.setFullscreen', { fullscreen: !s.window.fullscreen });
+            return;
+        }
+        const mapped = DESKTOP_KEY_MAP[e.code];
+        if (!mapped) return;
+        e.preventDefault();
+        rpc.notify('session.sendKey', {
+            scanCode: mapped[0],
+            virtualKey: mapped[1],
+            extended: !!mapped[2],
+            down
+        });
+    };
+    window.addEventListener('keydown', (e) => forwardWebKey(e, true));
+    window.addEventListener('keyup', (e) => forwardWebKey(e, false));
 }
 
 function registerRpcNotifications() {

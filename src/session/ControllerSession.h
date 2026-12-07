@@ -73,6 +73,10 @@ public:
     const std::string &sessionId() const noexcept { return sessionId_; }
     const std::string &remotePeerId() const noexcept { return remotePeerId_; }
     bool controlReady() const noexcept { return router_.controlReady(); }
+    libwebrtc::scoped_refptr<libwebrtc::RTCPeerConnection> peerConnection() const noexcept
+    {
+        return peer_ ? peer_->pc() : nullptr;
+    }
     bool remoteVideoAvailable() const noexcept { return remoteVideoTrack_ != nullptr; }
     const remote::signaling::SessionPermissions &remotePermissions() const noexcept
     {

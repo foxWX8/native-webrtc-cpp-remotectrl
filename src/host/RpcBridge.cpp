@@ -215,6 +215,17 @@ nlohmann::json RpcBridge::dispatchMethod(
         return {{"ok", true}};
     }
 
+    if (method == "session.sendKey") {
+        if (sessions_.isControllingRemote() && sessions_.controller()) {
+            sessions_.controller()->sendKey(
+                params.value("scanCode", 0U),
+                params.value("virtualKey", 0U),
+                params.value("extended", false),
+                params.value("down", false));
+        }
+        return {{"ok", true}};
+    }
+
     if (method == "session.setVideoOptions") {
         if (params.contains("stretchToFill")) {
             videoSink_.setStretchToFill(params.value("stretchToFill", false));

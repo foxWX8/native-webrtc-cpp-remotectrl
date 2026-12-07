@@ -89,30 +89,37 @@ void AudioPipeline::detectCapabilities(
 bool AudioPipeline::setSourceMode(const std::string &mode)
 {
     const std::string norm = remote::core::toLowerAscii(remote::core::trim(mode));
-    if (norm != "off" && norm != "microphone" && norm != "system") {
+    if (norm != "off" && norm != "microphone" && norm != "system" && norm != "both") {
         return false;
     }
     if (norm == "microphone" && !caps_.microphoneAvailable) return false;
     if (norm == "system" && !caps_.speakerAvailable) return false;
+    if (norm == "both" && !caps_.speakerAvailable && !caps_.microphoneAvailable) return false;
     sourceMode_ = norm;
+    userExplicitMode_ = true;
     return true;
 }
 
 void AudioPipeline::setRemoteMuted(bool muted)
 {
     remoteMuted_ = muted;
-    if (remoteTrack_) {
-        remoteTrack_->set_enabled(!remoteMuted_);
+    for (auto &tr : remoteTracks_) {
+        if (tr) tr->set_enabled(!remoteMuted_);
     }
 }
 
-void AudioPipeline::attachToPeer(
+void AudioPipeline::syncOutgoingTracks(
     const libwebrtc::scoped_refptr<libwebrtc::RTCPeerConnectionFactory> &factory,
     const libwebrtc::scoped_refptr<libwebrtc::RTCPeerConnection> &pc)
 {
     if (!factory || !pc) return;
 
-    if (sourceMode_ == "microphone" && caps_.microphoneAvailable && !micTrack_) {
+    const bool wantMic =
+        (sourceMode_ == "microphone" || sourceMode_ == "both") && caps_.microphoneAvailable;
+    const bool wantSys =
+        (sourceMode_ == "system" || sourceMode_ == "both") && caps_.speakerAvailable;
+
+    if (wantMic && !micTrack_) {
         libwebrtc::RTCAudioOptions opts;
         opts.echo_cancellation = true;
         opts.auto_gain_control = true;
@@ -127,12 +134,24 @@ void AudioPipeline::attachToPeer(
         }
         if (micTrack_) {
             micTrack_->set_enabled(true);
-            const std::vector<libwebrtc::string> sids{libwebrtc::string("audio")};
+            const std::vector<libwebrtc::string> sids{libwebrtc::string("voice-audio")};
             micSender_ = pc->AddTrack(
                 micTrack_, libwebrtc::vector<libwebrtc::string>(sids));
         }
-    } else if (sourceMode_ == "system" && caps_.speakerAvailable && !sysTrack_) {
+    } else if (!wantMic && (micSender_ || micTrack_)) {
+        if (micTrack_) micTrack_->set_enabled(false);
+        if (micSender_) {
+            micSender_->set_track(nullptr);
+            pc->RemoveTrack(micSender_);
+            micSender_ = nullptr;
+        }
+        micTrack_ = nullptr;
+        micSource_ = nullptr;
+    }
+
+    if (wantSys && !sysTrack_) {
         libwebrtc::RTCAudioOptions opts;
+        // Disable voice DSP filters for studio-clean stereo video-editing system audio!
         opts.echo_cancellation = false;
         opts.auto_gain_control = false;
         opts.noise_suppression = false;
@@ -154,7 +173,41 @@ void AudioPipeline::attachToPeer(
                 loopbackRunning_ = loopback_->start();
             }
         }
+    } else if (!wantSys && (sysSender_ || sysTrack_ || loopback_)) {
+        if (loopback_) {
+            loopback_->stop();
+            loopback_.reset();
+        }
+        loopbackRunning_ = false;
+        if (sysTrack_) sysTrack_->set_enabled(false);
+        if (sysSender_) {
+            sysSender_->set_track(nullptr);
+            pc->RemoveTrack(sysSender_);
+            sysSender_ = nullptr;
+        }
+        sysTrack_ = nullptr;
+        sysSource_ = nullptr;
     }
+}
+
+void AudioPipeline::attachToPeer(
+    const libwebrtc::scoped_refptr<libwebrtc::RTCPeerConnectionFactory> &factory,
+    const libwebrtc::scoped_refptr<libwebrtc::RTCPeerConnection> &pc,
+    bool isHost)
+{
+    if (!factory || !pc) return;
+
+    // Smart role defaults:
+    // - Host automatically streams high-fidelity stereo System Audio (WASAPI Loopback)!
+    // - Controller defaults to outgoing off (receives Host audio cleanly without echo)
+    //   until user turns on microphone for two-way voice chat.
+    if (!userExplicitMode_) {
+        sourceMode_ = isHost
+            ? (caps_.speakerAvailable ? "system" : "off")
+            : "off";
+    }
+
+    syncOutgoingTracks(factory, pc);
 
     bool hasAudioTransceiver = false;
     const auto transceivers = pc->transceivers();
@@ -177,18 +230,34 @@ void AudioPipeline::attachToPeer(
     }
 }
 
+bool AudioPipeline::applyLiveMode(
+    const libwebrtc::scoped_refptr<libwebrtc::RTCPeerConnectionFactory> &factory,
+    const libwebrtc::scoped_refptr<libwebrtc::RTCPeerConnection> &pc,
+    const std::string &mode)
+{
+    if (!setSourceMode(mode)) return false;
+    if (factory && pc) {
+        syncOutgoingTracks(factory, pc);
+    }
+    return true;
+}
+
 void AudioPipeline::attachRemoteAudioTrack(
     const libwebrtc::scoped_refptr<libwebrtc::RTCMediaTrack> &track)
 {
     if (!track || track->kind().std_string() != "audio") return;
     auto *audio = static_cast<libwebrtc::RTCAudioTrack *>(track.get());
-    if (audio && remoteTrack_.get() != audio) {
-        remoteTrack_ = audio;
-        remoteTrack_->set_enabled(!remoteMuted_);
+    if (!audio) return;
+    for (const auto &existing : remoteTracks_) {
+        if (existing.get() == audio) return;
     }
+    libwebrtc::scoped_refptr<libwebrtc::RTCAudioTrack> ref(audio);
+    ref->set_enabled(!remoteMuted_);
+    remoteTracks_.push_back(std::move(ref));
 }
 
-void AudioPipeline::detachAll()
+void AudioPipeline::detachAll(
+    const libwebrtc::scoped_refptr<libwebrtc::RTCPeerConnection> &pc)
 {
     if (loopback_) {
         loopback_->stop();
@@ -198,6 +267,7 @@ void AudioPipeline::detachAll()
 
     if (sysSender_) {
         sysSender_->set_track(nullptr);
+        if (pc) pc->RemoveTrack(sysSender_);
         sysSender_ = nullptr;
     }
     if (sysTrack_) {
@@ -208,6 +278,7 @@ void AudioPipeline::detachAll()
 
     if (micSender_) {
         micSender_->set_track(nullptr);
+        if (pc) pc->RemoveTrack(micSender_);
         micSender_ = nullptr;
     }
     if (micTrack_) {
@@ -216,10 +287,11 @@ void AudioPipeline::detachAll()
     }
     micSource_ = nullptr;
 
-    if (remoteTrack_) {
-        remoteTrack_->set_enabled(false);
-        remoteTrack_ = nullptr;
+    for (auto &tr : remoteTracks_) {
+        if (tr) tr->set_enabled(false);
     }
+    remoteTracks_.clear();
+    userExplicitMode_ = false;
 }
 
 } // namespace remote::media

@@ -200,6 +200,7 @@ html, body {
             <option value="4k30">4K 30fps</option>
         </select>
         <button type="button" id="btn-audio" class="pill-btn" title="开启或静音远端电脑声音">声音: 关</button>
+        <button type="button" id="btn-mic" class="pill-btn" title="开启本机麦克风与远端双向语音对话">麦克风: 关</button>
         <button type="button" id="btn-scale" class="pill-btn">等比</button>
         <button type="button" id="btn-collab" class="pill-btn">聊天/文件</button>
         <button type="button" id="btn-fs" class="pill-btn">全屏</button>
@@ -240,7 +241,9 @@ html, body {
 
     let sessionId = '', targetPeer = '', activeInviteId = '';
     let ctlSeq = 0, rtSeq = 0;
-    let displayRev = 0, inputAllowed = true, stretch = false, audioEnabled = false;
+    let displayRev = 0, inputAllowed = true, stretch = false, audioEnabled = false, userMutedAudio = false;
+    let micStream = null, micSender = null;
+    let remoteAudioStream = null;
     let hudTimer = null, statsTimer = null, iceRecoverTimer = null, firstFrameFallbackTimer = null;
     let lastBytes = 0, lastTs = 0;
     const incomingFiles = new Map();
@@ -572,7 +575,11 @@ html, body {
                     if (pc) revealVideoStage();
                 }, 1500);
             } else if (ev.track.kind === 'audio') {
-                aud.srcObject = new MediaStream([ev.track]);
+                if (!remoteAudioStream) remoteAudioStream = new MediaStream();
+                if (!remoteAudioStream.getTrackById(ev.track.id)) {
+                    remoteAudioStream.addTrack(ev.track);
+                }
+                aud.srcObject = remoteAudioStream;
                 aud.muted = !audioEnabled;
                 if (audioEnabled) aud.play().catch(() => {});
             }
@@ -700,6 +707,14 @@ html, body {
         v.addEventListener('mousedown', e => {
             v.focus();
             if (v.paused) v.play().catch(() => {});
+            // Auto-unmute remote system audio on first click on the desktop (browser user gesture unlocked!)
+            if (!audioEnabled && !userMutedAudio) {
+                audioEnabled = true;
+                const aud = $('remote-audio');
+                aud.muted = false;
+                aud.play().catch(() => {});
+                $('btn-audio').textContent = '声音: 开';
+            }
             if (!inputAllowed) return;
             e.preventDefault();
             const pt = mapVideoNormalized(e.clientX, e.clientY);
@@ -891,7 +906,21 @@ html, body {
         if (!self && !$('collab-drawer').classList.contains('open')) toast(`新消息: ${text}`);
     }
 
+    function stopLocalMic() {
+        try {
+            if (micSender && pc) pc.removeTrack(micSender);
+        } catch {}
+        micSender = null;
+        if (micStream) {
+            micStream.getTracks().forEach(t => t.stop());
+            micStream = null;
+        }
+        if ($('btn-mic')) $('btn-mic').textContent = '麦克风: 关';
+    }
+
     function teardownPeerOnly() {
+        stopLocalMic();
+        remoteAudioStream = null;
         clearInterval(statsTimer);
         clearTimeout(iceRecoverTimer);
         clearTimeout(firstFrameFallbackTimer);
@@ -926,10 +955,45 @@ html, body {
     $('sel-display').addEventListener('change', e => sendCtl('display.select', { index: Number(e.target.value) }));
     $('btn-audio').addEventListener('click', () => {
         audioEnabled = !audioEnabled;
+        userMutedAudio = !audioEnabled;
         const aud = $('remote-audio');
         aud.muted = !audioEnabled;
         if (audioEnabled) aud.play().catch(() => {});
         $('btn-audio').textContent = audioEnabled ? '声音: 开' : '声音: 关';
+    });
+    $('btn-mic').addEventListener('click', async () => {
+        if (!pc) return;
+        if (micStream) {
+            stopLocalMic();
+            try {
+                const offer = await pc.createOffer();
+                await pc.setLocalDescription(offer);
+                sendSig({ v: 2, type: 'webrtc.offer', toUserId: targetPeer, sessionId, sdp: offer.sdp });
+            } catch {}
+            toast('已关闭麦克风');
+            return;
+        }
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+            toast('浏览器需在 HTTPS 或本机环境才允许开启麦克风');
+            return;
+        }
+        try {
+            micStream = await navigator.mediaDevices.getUserMedia({
+                audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+            });
+            const track = micStream.getAudioTracks()[0];
+            if (track) {
+                micSender = pc.addTrack(track, micStream);
+                const offer = await pc.createOffer();
+                await pc.setLocalDescription(offer);
+                sendSig({ v: 2, type: 'webrtc.offer', toUserId: targetPeer, sessionId, sdp: offer.sdp });
+                $('btn-mic').textContent = '麦克风: 开';
+                toast('已开启语音对话，远端现在可以听到你的声音');
+            }
+        } catch {
+            stopLocalMic();
+            toast('无法访问麦克风，请检查浏览器权限');
+        }
     });
     $('btn-scale').addEventListener('click', () => {
         stretch = !stretch;

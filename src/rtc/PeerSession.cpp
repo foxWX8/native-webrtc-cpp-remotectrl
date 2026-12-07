@@ -42,7 +42,7 @@ bool PeerSession::initialize()
     config.srtp_type = libwebrtc::MediaSecurityType::kDTLS_SRTP;
     config.offer_to_receive_audio = true;
     config.offer_to_receive_video = true;
-    config.local_audio_bandwidth = 128;
+    config.local_audio_bandwidth = 256;
     config.ice_candidate_pool_size = 2;
 
     int idx = 0;

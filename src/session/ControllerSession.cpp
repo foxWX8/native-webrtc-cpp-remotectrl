@@ -91,7 +91,7 @@ bool ControllerSession::start()
         libwebrtc::RTCMediaType::VIDEO,
         {"video/H265", "video/HEVC", "video/H264"});
 
-    audioPipeline_.attachToPeer(factory_, peer_->pc());
+    audioPipeline_.attachToPeer(factory_, peer_->pc(), /*isHost=*/false);
     if (!router_.createCallerChannels(peer_->pc())) {
         logger_.warn("Session", "创建数据通道部分失败");
     }
