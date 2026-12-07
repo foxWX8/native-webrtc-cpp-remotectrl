@@ -221,6 +221,7 @@ if(WIN32)
 
     add_executable(remote_webrtc_negotiation_test
         tests/webrtc_negotiation_test.cpp
+        src/signaling/SignalingServer.cpp
     )
     target_link_libraries(remote_webrtc_negotiation_test PRIVATE remote_core)
     remote_enable_warnings(remote_webrtc_negotiation_test)

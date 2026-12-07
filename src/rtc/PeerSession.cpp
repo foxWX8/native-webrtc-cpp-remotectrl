@@ -96,6 +96,7 @@ void PeerSession::close()
     ++generation_;
     negotiationEnabled_ = false;
     makingOffer_ = false;
+    applyingRemoteSdp_ = false;
     ignoreOffer_ = false;
     remoteDescriptionSet_ = false;
     pendingCandidates_.clear();
@@ -124,6 +125,11 @@ void PeerSession::triggerIceRestart()
 void PeerSession::makeOffer(bool iceRestart)
 {
     if (!pc_ || makingOffer_) return;
+    if (!iceRestart
+        && (applyingRemoteSdp_
+            || signalingState_ != libwebrtc::RTCSignalingStateStable)) {
+        return;
+    }
 
     makingOffer_ = true;
     const uint64_t gen = ++generation_;
@@ -192,7 +198,7 @@ void PeerSession::handleRemoteSdp(
         return;
     }
 
-    negotiationEnabled_ = true;
+    applyingRemoteSdp_ = true;
     remoteDescriptionSet_ = false;
     const uint64_t gen = ++generation_;
     const auto alive = alive_;
@@ -219,7 +225,11 @@ void PeerSession::handleRemoteSdp(
                         }
                     }
 
-                    if (!isOffer) return;
+                    if (!isOffer) {
+                        applyingRemoteSdp_ = false;
+                        negotiationEnabled_ = true;
+                        return;
+                    }
 
                     pc->CreateAnswer(
                         [this, alive, gen, pc](
@@ -231,6 +241,8 @@ void PeerSession::handleRemoteSdp(
                                 [this, alive, gen, localAns]() {
                                     loop_.post([this, alive, gen, localAns]() {
                                         if (!alive->load() || gen != generation_) return;
+                                        applyingRemoteSdp_ = false;
+                                        negotiationEnabled_ = true;
                                         if (callbacks_.onLocalSdp) {
                                             callbacks_.onLocalSdp("answer", localAns);
                                         }
@@ -240,9 +252,11 @@ void PeerSession::handleRemoteSdp(
                                     const std::string msg =
                                         err ? err : "SetLocalDescription(answer) failed";
                                     loop_.post([this, alive, gen, msg]() {
-                                        if (alive->load() && gen == generation_
-                                            && callbacks_.onNegotiationError) {
-                                            callbacks_.onNegotiationError(msg);
+                                        if (alive->load() && gen == generation_) {
+                                            applyingRemoteSdp_ = false;
+                                            if (callbacks_.onNegotiationError) {
+                                                callbacks_.onNegotiationError(msg);
+                                            }
                                         }
                                     });
                                 });
@@ -251,9 +265,11 @@ void PeerSession::handleRemoteSdp(
                             const std::string msg =
                                 err ? err : "CreateAnswer failed";
                             loop_.post([this, alive, gen, msg]() {
-                                if (alive->load() && gen == generation_
-                                    && callbacks_.onNegotiationError) {
-                                    callbacks_.onNegotiationError(msg);
+                                if (alive->load() && gen == generation_) {
+                                    applyingRemoteSdp_ = false;
+                                    if (callbacks_.onNegotiationError) {
+                                        callbacks_.onNegotiationError(msg);
+                                    }
                                 }
                             });
                         },
@@ -264,9 +280,11 @@ void PeerSession::handleRemoteSdp(
                 const std::string msg =
                     err ? err : "SetRemoteDescription failed";
                 loop_.post([this, alive, gen, msg]() {
-                    if (alive->load() && gen == generation_
-                        && callbacks_.onNegotiationError) {
-                        callbacks_.onNegotiationError(msg);
+                    if (alive->load() && gen == generation_) {
+                        applyingRemoteSdp_ = false;
+                        if (callbacks_.onNegotiationError) {
+                            callbacks_.onNegotiationError(msg);
+                        }
                     }
                 });
             });
@@ -418,7 +436,8 @@ void PeerSession::OnRenegotiationNeeded()
 {
     const auto alive = alive_;
     loop_.post([this, alive]() {
-        if (alive->load() && negotiationEnabled_) {
+        if (alive->load() && negotiationEnabled_ && !applyingRemoteSdp_
+            && signalingState_ == libwebrtc::RTCSignalingStateStable) {
             makeOffer(false);
         }
     });

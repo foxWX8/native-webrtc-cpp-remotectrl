@@ -117,6 +117,7 @@ private:
 
     bool negotiationEnabled_ = false;
     bool makingOffer_ = false;
+    bool applyingRemoteSdp_ = false;
     bool ignoreOffer_ = false;
     bool remoteDescriptionSet_ = false;
     libwebrtc::RTCSignalingState signalingState_ =

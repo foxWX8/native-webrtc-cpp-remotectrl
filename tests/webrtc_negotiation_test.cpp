@@ -1,223 +1,195 @@
 #include "core/EventLoop.h"
 #include "core/Logger.h"
-#include "media/AudioPipeline.h"
-#include "media/CapturePipeline.h"
 #include "media/D3D11VideoSink.h"
-#include "session/ControllerSession.h"
-#include "session/HostSession.h"
-
-#include "libwebrtc.h"
-#include "rtc_peerconnection_factory.h"
+#include "services/ConsentService.h"
+#include "services/PresenceService.h"
+#include "services/SettingsService.h"
+#include "session/SessionManager.h"
+#include "signaling/SignalingServer.h"
 
 #include <winsock2.h>
-#include <atomic>
+
 #include <chrono>
 #include <iostream>
-#include <memory>
 #include <string>
 #include <thread>
 
-int main()
+int main(int argc, char **argv)
 {
     using namespace remote;
+
+    bool liveMode = false;
+    std::string onlyRole;
+    for (int i = 1; i < argc; ++i) {
+        const std::string a = argv[i];
+        if (a == "--live") liveMode = true;
+        else if (a == "--role" && i + 1 < argc) onlyRole = argv[++i];
+    }
 
     WSADATA wsaData{};
     WSAStartup(MAKEWORD(2, 2), &wsaData);
 
-    if (!libwebrtc::LibWebRTC::Initialize()) {
-        std::cerr << "[FAIL] LibWebRTC::Initialize failed\n";
-        return 1;
-    }
+    if (!onlyRole.empty()) {
+        const bool isHost = (onlyRole == "host");
+        core::EventLoop loop;
+        core::Logger log;
+        log.setListener([isHost](const core::LogEntry &e) {
+            std::cout << (isHost ? "[PROC-HOST][" : "[PROC-CTRL][") << e.module << "] " << e.title
+                      << (e.detail.empty() ? "" : (" | " + e.detail)) << std::endl;
+        });
+        services::SettingsService settings(isHost ? "proc-host-01" : "proc-ctrl-01");
+        if (isHost) settings.setUnattendedAutoAccept(true);
+        services::ConsentService consent(loop, settings);
+        services::PresenceService presence(loop, log, settings);
+        media::D3D11VideoSink sink;
+        session::SessionManager mgr(loop, log, settings, consent, presence, sink);
+        presence.connectSignaling();
 
-    auto factory = libwebrtc::LibWebRTC::CreateRTCPeerConnectionFactory();
-    if (!factory || !factory->Initialize()) {
-        std::cerr << "[FAIL] Factory Initialize failed\n";
-        libwebrtc::LibWebRTC::Terminate();
-        return 1;
-    }
-
-    // Print video sender & receiver capabilities
-    auto printCaps = [&](const char *label,
-                         libwebrtc::scoped_refptr<libwebrtc::RTCRtpCapabilities> caps) {
-        std::cout << label << ": ";
-        if (!caps) {
-            std::cout << "(null)\n";
-            return;
+        const auto connDl = std::chrono::steady_clock::now() + std::chrono::seconds(6);
+        while (std::chrono::steady_clock::now() < connDl) {
+            loop.poll();
+            if (presence.client().connected()) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
-        const auto codecs = caps->codecs();
-        for (size_t i = 0; i < codecs.size(); ++i) {
-            if (codecs[i]) {
-                std::cout << codecs[i]->mime_type().std_string() << " ";
+        if (!presence.client().connected()) {
+            std::cerr << "[FAIL] " << onlyRole << " did not connect to signaling\n";
+            return 1;
+        }
+        if (!isHost) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(800));
+            std::string err;
+            if (!mgr.connectToPeer("proc-host-01", err)) {
+                std::cerr << "[FAIL] connectToPeer: " << err << "\n";
+                return 1;
             }
         }
-        std::cout << "\n";
-    };
-    printCaps("VIDEO SenderCaps", factory->GetRtpSenderCapabilities(libwebrtc::RTCMediaType::VIDEO));
-    printCaps("VIDEO ReceiverCaps", factory->GetRtpReceiverCapabilities(libwebrtc::RTCMediaType::VIDEO));
+        bool ok = false;
+        const auto dl = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+        while (std::chrono::steady_clock::now() < dl) {
+            loop.poll();
+            mgr.tick();
+            const auto st = mgr.snapshotJson();
+            if (st.value("state", "") == "connected" && st.value("controlReady", false)) {
+                std::cout << "[PASS] " << onlyRole << " Connected! stats="
+                          << mgr.statsSnapshotJson().dump() << std::endl;
+                ok = true;
+                std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        if (!ok) {
+            std::cout << "[FAIL] " << onlyRole << " timeout! state="
+                      << mgr.snapshotJson().dump() << std::endl;
+        }
+        mgr.shutdown();
+        WSACleanup();
+        return ok ? 0 : 1;
+    }
 
-    core::EventLoop loop;
-    core::Logger logger;
-    logger.setListener([](const core::LogEntry &e) {
-        std::cout << "[" << e.module << "] " << e.title
+    signaling::SignalingServerOptions srvOpts;
+    srvOpts.workerThreads = 4;
+    signaling::SignalingServer server(srvOpts);
+    uint16_t port = 0;
+    if (!liveMode) {
+        if (!server.listen("127.0.0.1", 0)) {
+            std::cerr << "[FAIL] SignalingServer listen: " << server.errorString() << "\n";
+            return 1;
+        }
+        server.startWorkers(4);
+        port = server.boundPort();
+        std::cout << "Local SignalingServer listening on 127.0.0.1:" << port << "\n";
+    }
+
+    core::EventLoop hostLoop;
+    core::EventLoop ctrlLoop;
+    core::Logger hostLog;
+    core::Logger ctrlLog;
+    hostLog.setListener([](const core::LogEntry &e) {
+        std::cout << "[HOST][" << e.module << "] " << e.title
+                  << (e.detail.empty() ? "" : (" | " + e.detail)) << "\n";
+    });
+    ctrlLog.setListener([](const core::LogEntry &e) {
+        std::cout << "[CTRL][" << e.module << "] " << e.title
                   << (e.detail.empty() ? "" : (" | " + e.detail)) << "\n";
     });
 
-    media::D3D11VideoSink sink;
-    media::CapturePipeline capture(loop);
-    capture.setFactory(factory);
-    capture.refreshDisplays();
-
-    media::AudioPipeline hostAudio;
-    hostAudio.detectCapabilities(factory);
-    media::AudioPipeline ctrlAudio;
-    ctrlAudio.detectCapabilities(factory);
-
-    std::cout << "Caps: mic=" << hostAudio.capabilities().microphoneAvailable
-              << " spk=" << hostAudio.capabilities().speakerAvailable
-              << " hw264=" << hostAudio.capabilities().hardwareH264Available
-              << " hw265=" << hostAudio.capabilities().hardwareH265Available << "\n";
-
-    std::unique_ptr<session::ControllerSession> ctrl;
-    std::unique_ptr<session::HostSession> host;
-
-    std::atomic<bool> ctrlConnected{false};
-    std::atomic<bool> hostConnected{false};
-    std::atomic<bool> ctrlReady{false};
-    std::atomic<bool> failed{false};
-
-    rtc::IceServerConfig iceCfg;
-    iceCfg.stunUrl = "stun:stun.miwifi.com:3478";
-
-    auto dumpSdpSummary = [](const char *tag, const std::string &kind, const std::string &sdp) {
-        std::cout << tag << " SDP " << kind << " len=" << sdp.size() << "\n";
-        size_t pos = 0;
-        while (pos < sdp.size()) {
-            size_t end = sdp.find('\n', pos);
-            if (end == std::string::npos) end = sdp.size();
-            std::string line = sdp.substr(pos, end - pos);
-            if (!line.empty() && line.back() == '\r') line.pop_back();
-            if (line.rfind("m=", 0) == 0 || line.rfind("a=mid:", 0) == 0
-                || line.rfind("a=ice-ufrag:", 0) == 0 || line.rfind("a=candidate:", 0) == 0
-                || line.rfind("a=send", 0) == 0 || line.rfind("a=recv", 0) == 0
-                || line.rfind("a=inactive", 0) == 0) {
-                std::cout << "  " << line << "\n";
-            }
-            pos = end + 1;
-        }
-    };
-
-    session::SessionCallbacks ctrlCbs;
-    ctrlCbs.onLocalSdp = [&](const std::string &kind, const std::string &sdp) {
-        dumpSdpSummary("[CTRL -> HOST]", kind, sdp);
-        if (host) host->handleRemoteSdp(kind, sdp);
-    };
-    ctrlCbs.onLocalIce = [&](const std::string &mid, int mline, const std::string &cand) {
-        std::cout << "[CTRL -> HOST] ICE mid=" << mid << " mline=" << mline << " " << cand << "\n";
-        if (host) host->handleRemoteIce(mid, mline, cand);
-    };
-    ctrlCbs.onConnectionState = [&](libwebrtc::RTCPeerConnectionState st) {
-        std::cout << "[CTRL] PC state=" << static_cast<int>(st) << "\n";
-        if (st == libwebrtc::RTCPeerConnectionStateConnected) ctrlConnected = true;
-        if (st == libwebrtc::RTCPeerConnectionStateFailed) failed = true;
-    };
-    ctrlCbs.onIceState = [&](libwebrtc::RTCIceConnectionState st) {
-        std::cout << "[CTRL] ICE state=" << static_cast<int>(st) << "\n";
-        if (st == libwebrtc::RTCIceConnectionStateConnected
-            || st == libwebrtc::RTCIceConnectionStateCompleted) {
-            ctrlConnected = true;
-        }
-        if (st == libwebrtc::RTCIceConnectionStateFailed) failed = true;
-    };
-    ctrlCbs.onError = [&](const std::string &err) {
-        std::cerr << "[CTRL ERROR] " << err << "\n";
-        failed = true;
-    };
-    ctrlCbs.onStateUpdated = [&]() {
-        if (ctrl && ctrl->controlReady()) ctrlReady = true;
-    };
-
-    session::SessionCallbacks hostCbs;
-    hostCbs.onLocalSdp = [&](const std::string &kind, const std::string &sdp) {
-        dumpSdpSummary("[HOST -> CTRL]", kind, sdp);
-        if (ctrl) ctrl->handleRemoteSdp(kind, sdp);
-    };
-    hostCbs.onLocalIce = [&](const std::string &mid, int mline, const std::string &cand) {
-        std::cout << "[HOST -> CTRL] ICE mid=" << mid << " mline=" << mline << " " << cand << "\n";
-        if (ctrl) ctrl->handleRemoteIce(mid, mline, cand);
-    };
-    hostCbs.onConnectionState = [&](libwebrtc::RTCPeerConnectionState st) {
-        std::cout << "[HOST] PC state=" << static_cast<int>(st) << "\n";
-        if (st == libwebrtc::RTCPeerConnectionStateConnected) hostConnected = true;
-        if (st == libwebrtc::RTCPeerConnectionStateFailed) failed = true;
-    };
-    hostCbs.onIceState = [&](libwebrtc::RTCIceConnectionState st) {
-        std::cout << "[HOST] ICE state=" << static_cast<int>(st) << "\n";
-        if (st == libwebrtc::RTCIceConnectionStateConnected
-            || st == libwebrtc::RTCIceConnectionStateCompleted) {
-            hostConnected = true;
-        }
-        if (st == libwebrtc::RTCIceConnectionStateFailed) failed = true;
-    };
-    hostCbs.onError = [&](const std::string &err) {
-        std::cerr << "[HOST ERROR] " << err << "\n";
-        failed = true;
-    };
-
-    signaling::SessionPermissions perms;
-    perms.screen = true;
-    perms.input = true;
-    perms.clipboard = true;
-    perms.file = true;
-
-    host = std::make_unique<session::HostSession>(
-        loop, logger, factory, capture, hostAudio,
-        "test-sid-1", "ctrl-1", perms, iceCfg, hostCbs);
-    ctrl = std::make_unique<session::ControllerSession>(
-        loop, logger, factory, sink, ctrlAudio,
-        "test-sid-1", "host-1", iceCfg, ctrlCbs);
-
-    std::cout << "Starting host...\n";
-    if (!host->start()) {
-        std::cerr << "[FAIL] host->start() failed\n";
-        return 1;
+    services::SettingsService hostSettings("e2e-host-01");
+    services::SettingsService ctrlSettings("e2e-ctrl-01");
+    if (!liveMode) {
+        hostSettings.setSignalingEndpoint("127.0.0.1", port);
+        ctrlSettings.setSignalingEndpoint("127.0.0.1", port);
     }
-    std::cout << "Starting ctrl...\n";
-    if (!ctrl->start()) {
-        std::cerr << "[FAIL] ctrl->start() failed\n";
-        return 1;
-    }
+    hostSettings.setUnattendedAutoAccept(true);
 
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(12);
-    while (std::chrono::steady_clock::now() < deadline) {
-        loop.poll();
-        ctrl->tick();
-        host->tick();
-        if (ctrlConnected && hostConnected && ctrlReady && sink.frameWidth() > 0) {
-            std::cout << "[PASS] Connected! Video=" << sink.frameWidth()
-                      << "x" << sink.frameHeight() << "\n";
+    services::ConsentService hostConsent(hostLoop, hostSettings);
+    services::ConsentService ctrlConsent(ctrlLoop, ctrlSettings);
+    services::PresenceService hostPresence(hostLoop, hostLog, hostSettings);
+    services::PresenceService ctrlPresence(ctrlLoop, ctrlLog, ctrlSettings);
+    media::D3D11VideoSink hostSink;
+    media::D3D11VideoSink ctrlSink;
+
+    session::SessionManager hostMgr(
+        hostLoop, hostLog, hostSettings, hostConsent, hostPresence, hostSink);
+    session::SessionManager ctrlMgr(
+        ctrlLoop, ctrlLog, ctrlSettings, ctrlConsent, ctrlPresence, ctrlSink);
+
+    hostPresence.connectSignaling();
+    ctrlPresence.connectSignaling();
+
+    const auto connectDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (std::chrono::steady_clock::now() < connectDeadline) {
+        hostLoop.poll();
+        ctrlLoop.poll();
+        if (hostPresence.client().connected() && ctrlPresence.client().connected()) {
             break;
         }
-        if (failed) break;
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
 
-    const bool ok = ctrlConnected && hostConnected && ctrlReady;
-    std::cout << "Summary: ctrlConnected=" << ctrlConnected.load()
-              << " hostConnected=" << hostConnected.load()
-              << " ctrlReady=" << ctrlReady.load()
-              << " video=" << sink.frameWidth() << "x" << sink.frameHeight()
-              << " failed=" << failed.load() << "\n";
+    if (!hostPresence.client().connected() || !ctrlPresence.client().connected()) {
+        std::cerr << "[FAIL] Signaling clients did not connect\n";
+        server.close();
+        return 1;
+    }
 
-    ctrl->stop();
-    host->stop();
-    ctrl.reset();
-    host.reset();
-    capture.stop(nullptr);
-    capture.setFactory(nullptr);
-    hostAudio.detachAll();
-    ctrlAudio.detachAll();
-    factory = nullptr;
-    libwebrtc::LibWebRTC::Terminate();
+    std::string connErr;
+    if (!ctrlMgr.connectToPeer("e2e-host-01", connErr)) {
+        std::cerr << "[FAIL] connectToPeer: " << connErr << "\n";
+        server.close();
+        return 1;
+    }
 
+    bool ok = false;
+    const auto sessionDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+    while (std::chrono::steady_clock::now() < sessionDeadline) {
+        hostLoop.poll();
+        ctrlLoop.poll();
+        hostMgr.tick();
+        ctrlMgr.tick();
+        const auto cs = ctrlMgr.snapshotJson();
+        const auto hs = hostMgr.snapshotJson();
+        if (cs.value("state", "") == "connected"
+            && hs.value("state", "") == "connected"
+            && cs.value("controlReady", false)) {
+            std::cout << "[PASS] Full E2E SessionManager Connected! ctrlRole="
+                      << cs.value("role", "") << " hostRole=" << hs.value("role", "")
+                      << " video=" << cs.value("frameWidth", 0) << "x" << cs.value("frameHeight", 0)
+                      << "\n";
+            ok = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+
+    if (!ok) {
+        std::cout << "[FAIL] Timeout! ctrl=" << ctrlMgr.snapshotJson().dump()
+                  << "\nhost=" << hostMgr.snapshotJson().dump() << "\n";
+    }
+
+    ctrlMgr.shutdown();
+    hostMgr.shutdown();
+    server.close();
+    WSACleanup();
     return ok ? 0 : 1;
 }
