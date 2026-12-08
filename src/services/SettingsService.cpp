@@ -51,7 +51,7 @@ SettingsService::SettingsService(std::string overrideDeviceId)
 
     signalingHost_ = store_.getString(
         "signaling.host",
-        remote::core::trim(remote::core::getEnvUtf8("REMOTE_SIGNAL_HOST", "127.0.0.1")));
+        remote::core::trim(remote::core::getEnvUtf8("REMOTE_SIGNAL_HOST", "qzly.cloud")));
     const int p = store_.getInt("signaling.port", 8001);
     signalingPort_ = (p >= 1 && p <= 65535) ? p : 8001;
     signalingSecret_ = store_.getString(
@@ -59,14 +59,14 @@ SettingsService::SettingsService(std::string overrideDeviceId)
         remote::core::trim(remote::core::getEnvUtf8("REMOTE_SIGNAL_SECRET")));
     webBaseUrl_ = store_.getString(
         "signaling.webBaseUrl",
-        remote::core::trim(remote::core::getEnvUtf8("REMOTE_WEB_BASE_URL")));
+        remote::core::trim(remote::core::getEnvUtf8("REMOTE_WEB_BASE_URL", "https://qzly.cloud/rc")));
 
     iceConfig_.stunUrl = store_.getString(
         "ice.stunUrl",
-        remote::core::trim(remote::core::getEnvUtf8("REMOTE_STUN_URL", "stun:stun.l.google.com:19302")));
+        remote::core::trim(remote::core::getEnvUtf8("REMOTE_STUN_URL", "stun:qzly.cloud:3478")));
     iceConfig_.turnUrl = store_.getString(
         "ice.turnUrl",
-        remote::core::trim(remote::core::getEnvUtf8("REMOTE_TURN_URL", "")));
+        remote::core::trim(remote::core::getEnvUtf8("REMOTE_TURN_URL", "turn:qzly.cloud:3478")));
     iceConfig_.turnUsername = store_.getString(
         "ice.turnUsername",
         remote::core::trim(remote::core::getEnvUtf8("REMOTE_TURN_USERNAME", "")));

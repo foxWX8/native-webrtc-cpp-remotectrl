@@ -715,7 +715,7 @@ remote::rtc::IceServerConfig SessionManager::resolveEffectiveIceConfig(
             && (cfg.stunUrl.empty() || cfg.stunUrl == "stun:stun.l.google.com:19302")) {
             cfg.stunUrl = url;
         } else if ((url.rfind("turn:", 0) == 0 || url.rfind("turns:", 0) == 0)
-                   && cfg.turnUrl.empty()) {
+                   && (cfg.turnUrl.empty() || cfg.turnUsername.empty() || cfg.turnPassword.empty())) {
             cfg.turnUrl = url;
             cfg.turnUsername = entry.value("username", std::string{});
             cfg.turnPassword = entry.value("credential", std::string{});
