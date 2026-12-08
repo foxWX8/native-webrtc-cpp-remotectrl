@@ -162,6 +162,13 @@ html, body {
     border: 1px solid var(--border-subtle); font-size: 13px; z-index: 60; display: none;
 }
 .toast.show { display: block; }
+.icp-footer {
+    position: absolute; bottom: 16px; left: 0; right: 0;
+    text-align: center; font-size: 12px; color: var(--text-muted);
+    padding: 0 16px;
+}
+.icp-footer a { color: inherit; text-decoration: none; transition: color 0.15s ease; }
+.icp-footer a:hover { color: var(--text-secondary); text-decoration: underline; }
 </style>
 </head>
 <body>
@@ -188,6 +195,9 @@ html, body {
             </div>
         </form>
     </div>
+    <footer class="icp-footer">
+        <a href="https://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer">鄂ICP备2026073650号</a>
+    </footer>
 </div>
 
 <div id="reconnect-banner" class="reconnect-pill">网络波动，正在自动恢复画面连接...</div>

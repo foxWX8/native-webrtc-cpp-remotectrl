@@ -2,6 +2,7 @@
 
 #include "core/Types.h"
 
+#include <shellapi.h>
 #include <windowsx.h>
 #include <wrl/event.h>
 
@@ -177,6 +178,25 @@ void WebViewHost::configureController(
             })
             .Get(),
         &navToken);
+
+    EventRegistrationToken newWinToken{};
+    webView_->add_NewWindowRequested(
+        Microsoft::WRL::Callback<ICoreWebView2NewWindowRequestedEventHandler>(
+            [](ICoreWebView2 *, ICoreWebView2NewWindowRequestedEventArgs *args) -> HRESULT {
+                if (!args) return S_OK;
+                LPWSTR rawUri = nullptr;
+                if (SUCCEEDED(args->get_Uri(&rawUri)) && rawUri) {
+                    const std::wstring uri(rawUri);
+                    CoTaskMemFree(rawUri);
+                    if (uri.rfind(L"https://", 0) == 0 || uri.rfind(L"http://", 0) == 0) {
+                        ShellExecuteW(nullptr, L"open", uri.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                        args->put_Handled(TRUE);
+                    }
+                }
+                return S_OK;
+            })
+            .Get(),
+        &newWinToken);
 
     webView_->Navigate(L"https://app.local/index.html");
 }

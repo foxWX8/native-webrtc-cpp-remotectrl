@@ -66,6 +66,31 @@ html.video-passthrough .sidebar {
     display: none;
 }
 
+.icp-footer {
+    flex-shrink: 0;
+    padding: 6px 16px 8px;
+    text-align: center;
+    font-size: 12px;
+    line-height: 1.4;
+    color: var(--text-muted);
+    background: var(--bg-canvas);
+}
+
+.icp-footer a {
+    color: inherit;
+    text-decoration: none;
+    transition: color 0.15s ease;
+}
+
+.icp-footer a:hover {
+    color: var(--text-secondary);
+    text-decoration: underline;
+}
+
+html.video-passthrough .icp-footer {
+    display: none;
+}
+
 .sidebar-header {
     display: flex;
     align-items: center;
