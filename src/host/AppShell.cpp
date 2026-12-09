@@ -26,6 +26,8 @@ bool rectContains(const remote::core::Rect &r, POINT pt)
 
 } // namespace
 
+AppShell *AppShell::sActiveInstance_ = nullptr;
+
 AppShell::AppShell(std::string overrideDeviceId)
     : settings_(std::move(overrideDeviceId)),
       consent_(loop_, settings_),
@@ -36,6 +38,10 @@ AppShell::AppShell(std::string overrideDeviceId)
 
 AppShell::~AppShell()
 {
+    setRemoteKeyboardGrab(false);
+    if (sActiveInstance_ == this) {
+        sActiveInstance_ = nullptr;
+    }
     if (sessions_) {
         sessions_->shutdown();
     }
@@ -167,6 +173,9 @@ bool AppShell::createAndShow(HINSTANCE instance, int cmdShow)
             visible);
         if (becameVisible && hwnd_ && sessions_ && sessions_->isControllingRemote()) {
             SetFocus(hwnd_);
+            setRemoteKeyboardGrab(true);
+        } else if (!visible) {
+            setRemoteKeyboardGrab(false);
         }
     };
 
@@ -406,7 +415,14 @@ LRESULT AppShell::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
         handleKeyForRemote(msg, wParam, lParam);
         return 0;
 
+    case WM_ACTIVATE:
+        if (LOWORD(wParam) == WA_INACTIVE) {
+            setRemoteKeyboardGrab(false);
+        }
+        break;
+
     case WM_KILLFOCUS:
+        setRemoteKeyboardGrab(false);
         remoteDragActive_ = false;
         webDragActive_ = false;
         if (sessions_) {
@@ -425,6 +441,7 @@ LRESULT AppShell::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
         break;
 
     case WM_DESTROY:
+        setRemoteKeyboardGrab(false);
         KillTimer(hwnd_, kTickTimerId);
         PostQuitMessage(0);
         return 0;
@@ -562,12 +579,14 @@ void AppShell::handleMouseForSessionOrWeb(UINT msg, WPARAM wParam, LPARAM lParam
             remoteDragActive_ = true;
             SetFocus(hwnd_);
             SetCapture(hwnd_);
+            setRemoteKeyboardGrab(true);
             double nx = 0.5, ny = 0.5;
             if (mapToRemote(clientPt, true, nx, ny)) {
                 lastPointerSendMs_ = remote::core::nowMs();
                 sessions_->controller()->sendPointerButton(buttonName(), true, nx, ny);
             }
         } else {
+            setRemoteKeyboardGrab(false);
             webDragActive_ = true;
             SetCapture(hwnd_);
             webView_.moveFocus();
@@ -596,6 +615,83 @@ void AppShell::handleMouseForSessionOrWeb(UINT msg, WPARAM wParam, LPARAM lParam
             if (!anyButtonLeft) webDragActive_ = false;
         }
     }
+}
+
+void AppShell::setRemoteKeyboardGrab(bool active)
+{
+    remoteKeyboardGrabbed_ = active;
+    if (active) {
+        sActiveInstance_ = this;
+        if (!keyboardHook_) {
+            keyboardHook_ = SetWindowsHookExW(
+                WH_KEYBOARD_LL, &AppShell::lowLevelKeyboardProc, instance_, 0);
+        }
+    } else if (keyboardHook_) {
+        UnhookWindowsHookEx(keyboardHook_);
+        keyboardHook_ = nullptr;
+    }
+}
+
+LRESULT CALLBACK AppShell::lowLevelKeyboardProc(
+    int nCode, WPARAM wParam, LPARAM lParam)
+{
+    AppShell *self = sActiveInstance_;
+    if (nCode != HC_ACTION || !self || !lParam) {
+        return CallNextHookEx(nullptr, nCode, wParam, lParam);
+    }
+
+    const auto *kb = reinterpret_cast<const KBDLLHOOKSTRUCT *>(lParam);
+    // Never intercept synthetic SendInput events (prevents same-PC local test loops)
+    if ((kb->flags & LLKHF_INJECTED) != 0) {
+        return CallNextHookEx(self->keyboardHook_, nCode, wParam, lParam);
+    }
+
+    if (!self->remoteKeyboardGrabbed_
+        || !self->videoVisible_
+        || !self->hwnd_
+        || GetForegroundWindow() != self->hwnd_
+        || !self->sessions_
+        || !self->sessions_->isControllingRemote()
+        || !self->sessions_->controller()) {
+        return CallNextHookEx(self->keyboardHook_, nCode, wParam, lParam);
+    }
+
+    const bool isDown = (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN);
+    const bool isUp = (wParam == WM_KEYUP || wParam == WM_SYSKEYUP);
+    if (!isDown && !isUp) {
+        return CallNextHookEx(self->keyboardHook_, nCode, wParam, lParam);
+    }
+
+    const bool ctrlHeld = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+    const bool shiftHeld = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+    const bool altHeld = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
+    const bool winHeld =
+        ((GetAsyncKeyState(VK_LWIN) & 0x8000) != 0)
+        || ((GetAsyncKeyState(VK_RWIN) & 0x8000) != 0);
+
+    // Local-only emergency release shortcuts: Ctrl+Shift+X or Ctrl+Alt+Home
+    if (isDown && ((ctrlHeld && shiftHeld && kb->vkCode == 'X')
+                   || (ctrlHeld && altHeld && kb->vkCode == VK_HOME))) {
+        self->setRemoteKeyboardGrab(false);
+        self->sessions_->emergencyReleaseInputs();
+        if (self->fullscreen_) self->setFullscreen(false);
+        return 1;
+    }
+
+    // Local-only fullscreen toggle: bare F11
+    if (isDown && !ctrlHeld && !shiftHeld && !altHeld && !winHeld
+        && kb->vkCode == VK_F11) {
+        self->setFullscreen(!self->fullscreen_);
+        return 1;
+    }
+
+    // Forward ALL other keys (including Win, Win+Shift+S, Alt+Tab, Win+D, Ctrl+Esc)
+    // exclusively to the remote desktop and swallow them locally!
+    const uint32_t scanCode = static_cast<uint32_t>(kb->scanCode & 0xFF);
+    const uint32_t vk = static_cast<uint32_t>(kb->vkCode);
+    const bool extended = (kb->flags & LLKHF_EXTENDED) != 0;
+    self->sessions_->controller()->sendKey(scanCode, vk, extended, isDown);
+    return 1;
 }
 
 void AppShell::handleKeyForRemote(UINT msg, WPARAM wParam, LPARAM lParam)

@@ -43,8 +43,11 @@ public:
 private:
     static LRESULT CALLBACK wndProcThunk(
         HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
+    static LRESULT CALLBACK lowLevelKeyboardProc(
+        int nCode, WPARAM wParam, LPARAM lParam);
     LRESULT handleMessage(UINT msg, WPARAM wParam, LPARAM lParam);
 
+    void setRemoteKeyboardGrab(bool active);
     bool isPointOnRemoteVideo(POINT clientPt) const;
     void flushPendingPointerMove();
     void handleMouseForSessionOrWeb(UINT msg, WPARAM wParam, LPARAM lParam);
@@ -85,6 +88,10 @@ private:
     double pendingPointerNy_ = 0.5;
     int64_t lastPointerSendMs_ = 0;
     int64_t lastWebHoverForwardMs_ = 0;
+
+    HHOOK keyboardHook_ = nullptr;
+    bool remoteKeyboardGrabbed_ = false;
+    static AppShell *sActiveInstance_;
 };
 
 } // namespace remote::host
