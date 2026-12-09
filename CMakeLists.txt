@@ -165,6 +165,7 @@ if(WIN32)
         comdlg32
         mfplat
         mfuuid
+        mmdevapi
         d3d11
         dxgi
         d3dcompiler

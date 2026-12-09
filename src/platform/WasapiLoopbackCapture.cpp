@@ -11,6 +11,7 @@
 #ifdef _WIN32
 #include <Windows.h>
 #include <audioclient.h>
+#include <audioclientactivationparams.h>
 #include <mmdeviceapi.h>
 #include <ks.h>
 #include <ksmedia.h>
@@ -140,6 +141,133 @@ int16_t sampleToInt16(
     return 0;
 }
 
+// Agile COM completion handler required by Windows ActivateAudioInterfaceAsync
+class ProcessLoopbackCompletionHandler final
+    : public IActivateAudioInterfaceCompletionHandler
+{
+public:
+    ProcessLoopbackCompletionHandler()
+        : completedEvent_(CreateEventW(nullptr, TRUE, FALSE, nullptr))
+    {
+    }
+
+    ~ProcessLoopbackCompletionHandler()
+    {
+        if (completedEvent_) CloseHandle(completedEvent_);
+        releaseCom(audioClient_);
+    }
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) override
+    {
+        if (!ppv) return E_POINTER;
+        if (riid == __uuidof(IUnknown)
+            || riid == __uuidof(IActivateAudioInterfaceCompletionHandler)
+            || riid == __uuidof(IAgileObject)) {
+            *ppv = static_cast<IActivateAudioInterfaceCompletionHandler *>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+
+    ULONG STDMETHODCALLTYPE AddRef() override
+    {
+        return static_cast<ULONG>(refCount_.fetch_add(1) + 1);
+    }
+
+    ULONG STDMETHODCALLTYPE Release() override
+    {
+        const ULONG next = static_cast<ULONG>(refCount_.fetch_sub(1) - 1);
+        if (next == 0) delete this;
+        return next;
+    }
+
+    HRESULT STDMETHODCALLTYPE ActivateCompleted(
+        IActivateAudioInterfaceAsyncOperation *op) override
+    {
+        HRESULT activateHr = E_FAIL;
+        IUnknown *activatedUnk = nullptr;
+        if (op && SUCCEEDED(op->GetActivateResult(&activateHr, &activatedUnk))
+            && SUCCEEDED(activateHr) && activatedUnk) {
+            activateHr = activatedUnk->QueryInterface(
+                __uuidof(IAudioClient), reinterpret_cast<void **>(&audioClient_));
+        }
+        releaseCom(activatedUnk);
+        resultHr_ = activateHr;
+        if (completedEvent_) SetEvent(completedEvent_);
+        return S_OK;
+    }
+
+    bool wait(DWORD timeoutMs) const
+    {
+        return completedEvent_
+            && WaitForSingleObject(completedEvent_, timeoutMs) == WAIT_OBJECT_0;
+    }
+
+    HRESULT resultHr() const noexcept { return resultHr_; }
+
+    IAudioClient *detachAudioClient() noexcept
+    {
+        IAudioClient *out = audioClient_;
+        audioClient_ = nullptr;
+        return out;
+    }
+
+private:
+    std::atomic<long> refCount_{1};
+    HANDLE completedEvent_ = nullptr;
+    HRESULT resultHr_ = E_FAIL;
+    IAudioClient *audioClient_ = nullptr;
+};
+
+// OBS / Discord style Process-Exclude Loopback (Windows 10 Build 20348+ / Windows 11):
+// Captures ALL system audio EXCEPT our own RemoteCtrl_rtc.exe process tree so
+// incoming WebRTC voice chat played locally is NEVER looped back as echo!
+bool activateProcessExcludeLoopback(
+    IAudioClient *&outClient, WAVEFORMATEX &outFormat)
+{
+    outClient = nullptr;
+    AUDIOCLIENT_ACTIVATION_PARAMS params{};
+    params.ActivationType = AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK;
+    params.ProcessLoopbackParams.TargetProcessId = GetCurrentProcessId();
+    params.ProcessLoopbackParams.ProcessLoopbackMode =
+        PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE;
+
+    PROPVARIANT activateParams{};
+    activateParams.vt = VT_BLOB;
+    activateParams.blob.cbSize = sizeof(params);
+    activateParams.blob.pBlobData = reinterpret_cast<BYTE *>(&params);
+
+    auto *handler = new ProcessLoopbackCompletionHandler();
+    IActivateAudioInterfaceAsyncOperation *asyncOp = nullptr;
+    HRESULT hr = ActivateAudioInterfaceAsync(
+        VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
+        __uuidof(IAudioClient),
+        &activateParams,
+        handler,
+        &asyncOp);
+
+    bool ok = false;
+    if (SUCCEEDED(hr) && handler->wait(1500) && SUCCEEDED(handler->resultHr())) {
+        outClient = handler->detachAudioClient();
+        if (outClient) {
+            outFormat = {};
+            outFormat.wFormatTag = WAVE_FORMAT_PCM;
+            outFormat.nChannels = 2;
+            outFormat.nSamplesPerSec = 48000;
+            outFormat.wBitsPerSample = 16;
+            outFormat.nBlockAlign = outFormat.nChannels * (outFormat.wBitsPerSample / 8);
+            outFormat.nAvgBytesPerSec = outFormat.nSamplesPerSec * outFormat.nBlockAlign;
+            outFormat.cbSize = 0;
+            ok = true;
+        }
+    }
+    releaseCom(asyncOp);
+    handler->Release();
+    return ok;
+}
+
 } // namespace
 #endif
 
@@ -163,37 +291,67 @@ void WasapiLoopbackCapture::captureLoop()
     IAudioClient *audioClient = nullptr;
     IAudioCaptureClient *captureClient = nullptr;
     WAVEFORMATEX *mixFormat = nullptr;
+    WAVEFORMATEX processLoopbackFmt{};
+    bool ownsMixFormat = false;
     HANDLE sampleEvent = nullptr;
 
-    HRESULT result = CoCreateInstance(
-        __uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
-        __uuidof(IMMDeviceEnumerator),
-        reinterpret_cast<void **>(&enumerator));
-    if (SUCCEEDED(result)) {
-        result = enumerator->GetDefaultAudioEndpoint(
-            eRender, eConsole, &device);
-    }
-    if (SUCCEEDED(result)) {
-        result = device->Activate(
-            __uuidof(IAudioClient), CLSCTX_ALL, nullptr,
-            reinterpret_cast<void **>(&audioClient));
-    }
-    if (SUCCEEDED(result)) {
-        result = audioClient->GetMixFormat(&mixFormat);
-    }
+    // 1. Prefer OBS-style Process-Exclude Loopback (excludes RemoteCtrl_rtc.exe's own
+    //    voice-chat playback at the Windows kernel mixer level -> zero voice echo!).
+    HRESULT result = E_FAIL;
     bool useEventCallback = true;
-    if (SUCCEEDED(result)) {
+    if (activateProcessExcludeLoopback(audioClient, processLoopbackFmt)) {
+        mixFormat = &processLoopbackFmt;
+        ownsMixFormat = false;
         result = audioClient->Initialize(
             AUDCLNT_SHAREMODE_SHARED,
-            AUDCLNT_STREAMFLAGS_LOOPBACK
-                | AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
-            0, 0, mixFormat, nullptr);
+            AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+            200'000, 0, mixFormat, nullptr);
         if (FAILED(result)) {
             useEventCallback = false;
             result = audioClient->Initialize(
                 AUDCLNT_SHAREMODE_SHARED,
                 AUDCLNT_STREAMFLAGS_LOOPBACK,
                 200'000, 0, mixFormat, nullptr);
+        }
+        if (FAILED(result)) {
+            releaseCom(audioClient);
+            mixFormat = nullptr;
+        }
+    }
+
+    // 2. Graceful fallback to standard global WASAPI loopback on older Windows 10 builds
+    if (FAILED(result)) {
+        useEventCallback = true;
+        result = CoCreateInstance(
+            __uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
+            __uuidof(IMMDeviceEnumerator),
+            reinterpret_cast<void **>(&enumerator));
+        if (SUCCEEDED(result)) {
+            result = enumerator->GetDefaultAudioEndpoint(
+                eRender, eConsole, &device);
+        }
+        if (SUCCEEDED(result)) {
+            result = device->Activate(
+                __uuidof(IAudioClient), CLSCTX_ALL, nullptr,
+                reinterpret_cast<void **>(&audioClient));
+        }
+        if (SUCCEEDED(result)) {
+            result = audioClient->GetMixFormat(&mixFormat);
+            ownsMixFormat = SUCCEEDED(result) && (mixFormat != nullptr);
+        }
+        if (SUCCEEDED(result)) {
+            result = audioClient->Initialize(
+                AUDCLNT_SHAREMODE_SHARED,
+                AUDCLNT_STREAMFLAGS_LOOPBACK
+                    | AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+                0, 0, mixFormat, nullptr);
+            if (FAILED(result)) {
+                useEventCallback = false;
+                result = audioClient->Initialize(
+                    AUDCLNT_SHAREMODE_SHARED,
+                    AUDCLNT_STREAMFLAGS_LOOPBACK,
+                    200'000, 0, mixFormat, nullptr);
+            }
         }
     }
     if (SUCCEEDED(result) && useEventCallback) {
@@ -334,7 +492,7 @@ void WasapiLoopbackCapture::captureLoop()
     if (sampleEvent) {
         CloseHandle(sampleEvent);
     }
-    if (mixFormat) {
+    if (ownsMixFormat && mixFormat) {
         CoTaskMemFree(mixFormat);
     }
     releaseCom(captureClient);
