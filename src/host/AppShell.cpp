@@ -198,16 +198,39 @@ bool AppShell::createAndShow(HINSTANCE instance, int cmdShow)
         });
     });
 
+    pendingCmdShow_ = cmdShow;
+    windowShown_ = false;
+
+    auto revealWindow = [this]() {
+        if (windowShown_ || !hwnd_) return;
+        windowShown_ = true;
+        compositor_.commit();
+        ShowWindow(hwnd_, pendingCmdShow_);
+        UpdateWindow(hwnd_);
+        // Defer heavy WebRTC/MFT hardware enumeration until after first UI paint is smoothly shown
+        loop_.postDelayed(300, [this]() {
+            if (!sessions_) return;
+            sessions_->initializeRuntime();
+            if (rpc_) {
+                rpc_->sendNotification(
+                    "event.session.stateChanged", sessions_->snapshotJson());
+            }
+        });
+    };
+
     webView_.setHandlers(
         [this](const nlohmann::json &msg) {
             if (rpc_) rpc_->handleIncoming(msg);
         },
-        [this]() {
-            compositor_.commit();
+        [this, revealWindow]() {
             if (rpc_) {
                 rpc_->sendNotification(
                     "event.app.ready", rpc_->buildBootstrapPayload());
             }
+            // Wait 1 brief frame so initial DOM/theme applies before window reveal (zero blank flash)
+            loop_.postDelayed(30, [revealWindow]() {
+                revealWindow();
+            });
         });
 
     wchar_t appDataPath[MAX_PATH]{};
@@ -224,19 +247,16 @@ bool AppShell::createAndShow(HINSTANCE instance, int cmdShow)
         resolveWebFolder(),
         userDataFolder);
 
-    ShowWindow(hwnd_, cmdShow);
-    UpdateWindow(hwnd_);
-
     SetTimer(hwnd_, kTickTimerId, 25, nullptr);
 
-    // Defer WebRTC init + signaling auto-connect slightly so first paint is instant!
-    loop_.postDelayed(80, [this]() {
-        sessions_->initializeRuntime();
+    // Connect signaling immediately on background IO thread (zero UI thread blocking)
+    loop_.postDelayed(40, [this]() {
         presence_.connectSignaling();
-        if (rpc_) {
-            rpc_->sendNotification(
-                "event.session.stateChanged", sessions_->snapshotJson());
-        }
+    });
+
+    // Safety fallback: guarantee window reveals even if WebView2 cold-start is slow
+    loop_.postDelayed(700, [revealWindow]() {
+        revealWindow();
     });
 
     return true;

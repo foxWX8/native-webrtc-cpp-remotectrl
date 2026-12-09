@@ -78,7 +78,9 @@ function wakeHud() {
     if (onLiveVideo) {
         hudHideTimer = setTimeout(() => {
             const capsule = $('capsule-toolbar');
-            if (capsule && capsule.matches(':hover')) {
+            const activeInCapsule =
+                capsule && document.activeElement && capsule.contains(document.activeElement);
+            if ((capsule && capsule.matches(':hover')) || activeInCapsule) {
                 wakeHud();
                 return;
             }
@@ -131,6 +133,17 @@ function syncHitRegionsNow() {
                 overlays.push(rect);
             }
         });
+
+        // Native <select> popups inside the capsule extend outside the capsule bounding box!
+        // While a capsule <select> is focused/open, cover the stage so clicking dropdown options
+        // is routed to WebView2 instead of being intercepted as a remote-desktop click.
+        const capsule = $('capsule-toolbar');
+        const activeEl = document.activeElement;
+        if (capsule && activeEl && activeEl.tagName === 'SELECT' && capsule.contains(activeEl)) {
+            if (videoStage.width > 0 && videoStage.height > 0) {
+                overlays.push(videoStage);
+            }
+        }
     }
 
     rpc.notify('ui.setHitRegions', { videoStage, videoVisible, overlays });
@@ -175,7 +188,7 @@ function populateSelectOptions(selectEl, items, currentValue) {
             selectEl.appendChild(opt);
         }
     }
-    if (currentValue !== undefined && currentValue !== null) {
+    if (currentValue !== undefined && currentValue !== null && document.activeElement !== selectEl) {
         selectEl.value = String(currentValue);
     }
 }
@@ -408,7 +421,11 @@ function render(state) {
     // Capsule Toolbar
     const capsule = $('capsule-toolbar');
     capsule.style.display = session.role === 'controller' && inActiveSession ? 'flex' : 'none';
-    const hideHud = showVideoCanvas && !state.hudVisible && !state.collabOpen;
+    const hideHud =
+        showVideoCanvas &&
+        !state.hudVisible &&
+        !state.collabOpen &&
+        !(document.activeElement && capsule.contains(document.activeElement));
     capsule.classList.toggle('hud-hidden', hideHud);
     $('topbar').classList.toggle('hud-hidden', hideHud);
 
@@ -437,9 +454,13 @@ function render(state) {
         lastNotifiedRouteKey = `${session.sessionId || session.remotePeerId}:DIRECT`;
     }
 
-    $('capsule-audio-select').value = session.audioMode || 'off';
-    if ($('host-live-audio')) {
-        $('host-live-audio').value = session.audioMode || 'system';
+    const capAudioSel = $('capsule-audio-select');
+    if (capAudioSel && document.activeElement !== capAudioSel) {
+        capAudioSel.value = session.audioMode || 'off';
+    }
+    const hostAudioSel = $('host-live-audio');
+    if (hostAudioSel && document.activeElement !== hostAudioSel) {
+        hostAudioSel.value = session.audioMode || 'system';
     }
     $('btn-capsule-scale').textContent = session.stretchToFill ? '铺满' : '等比';
     $('btn-capsule-fullscreen').textContent = state.window.fullscreen ? '退出全屏' : '全屏';
@@ -583,6 +604,24 @@ function bindEvents() {
     // Session Capsule & Overlay Controls
     document.addEventListener('mousemove', wakeHud, { passive: true });
     window.addEventListener('resize', scheduleHitRegionSync);
+    document.querySelectorAll('#capsule-toolbar select').forEach((sel) => {
+        sel.addEventListener('mousedown', () => {
+            wakeHud();
+            syncHitRegionsNow();
+        });
+        sel.addEventListener('focus', () => {
+            wakeHud();
+            syncHitRegionsNow();
+        });
+        sel.addEventListener('change', () => {
+            sel.blur();
+            syncHitRegionsNow();
+        });
+        sel.addEventListener('blur', () => {
+            syncHitRegionsNow();
+            wakeHud();
+        });
+    });
 
     const hangup = () => {
         rpc.call('session.disconnect', { reason: '用户主动结束会话' });

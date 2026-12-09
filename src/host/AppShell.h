@@ -60,6 +60,8 @@ private:
 
     HINSTANCE instance_ = nullptr;
     HWND hwnd_ = nullptr;
+    int pendingCmdShow_ = SW_SHOWNORMAL;
+    bool windowShown_ = false;
     bool fullscreen_ = false;
     WINDOWPLACEMENT savedPlacement_{sizeof(WINDOWPLACEMENT)};
 
