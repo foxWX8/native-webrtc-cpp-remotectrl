@@ -43,6 +43,10 @@ public:
     {
         onAudioBinary_ = std::move(onAudioBinary);
     }
+    void setRealtimeBinaryHandler(BinaryMessageHandler onRealtimeBinary)
+    {
+        onRealtimeBinary_ = std::move(onRealtimeBinary);
+    }
 
     bool createCallerChannels(
         const libwebrtc::scoped_refptr<libwebrtc::RTCPeerConnection> &pc);
@@ -52,6 +56,7 @@ public:
 
     bool sendReliable(const std::string &type, const nlohmann::json &payload);
     bool sendRealtime(const std::string &type, const nlohmann::json &payload);
+    bool sendRealtimeBinary(const uint8_t *data, size_t size);
     bool sendFileBinary(const uint8_t *data, size_t size);
     bool sendAudioBinary(const uint8_t *data, size_t size);
 
@@ -97,6 +102,7 @@ private:
     JsonMessageHandler onJsonMessage_;
     BinaryMessageHandler onBinaryMessage_;
     BinaryMessageHandler onAudioBinary_;
+    BinaryMessageHandler onRealtimeBinary_;
     StateChangedHandler onStateChanged_;
 };
 

@@ -46,6 +46,7 @@ private:
     LRESULT handleMessage(UINT msg, WPARAM wParam, LPARAM lParam);
 
     bool isPointOnRemoteVideo(POINT clientPt) const;
+    void flushPendingPointerMove();
     void handleMouseForSessionOrWeb(UINT msg, WPARAM wParam, LPARAM lParam);
     void handleKeyForRemote(UINT msg, WPARAM wParam, LPARAM lParam);
 
@@ -79,6 +80,11 @@ private:
     bool remoteDragActive_ = false;
     bool webDragActive_ = false;
     bool mouseTracking_ = false;
+    bool hasPendingPointerMove_ = false;
+    double pendingPointerNx_ = 0.5;
+    double pendingPointerNy_ = 0.5;
+    int64_t lastPointerSendMs_ = 0;
+    int64_t lastWebHoverForwardMs_ = 0;
 };
 
 } // namespace remote::host

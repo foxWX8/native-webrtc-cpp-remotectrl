@@ -74,6 +74,8 @@ public:
 private:
     void sendControlReady();
     void onJsonMessage(const std::string &type, const nlohmann::json &payload);
+    void onRealtimeBinary(const uint8_t *data, size_t size);
+    void pollCursorShape();
     void pollClipboard();
     void pollStats();
 
@@ -102,6 +104,8 @@ private:
     std::string lastInjectedClipboard_;
     int64_t lastClipboardCheckMs_ = 0;
     int64_t lastStatsCheckMs_ = 0;
+    int64_t lastCursorCheckMs_ = 0;
+    uint8_t lastCursorShape_ = 0xFE;
 };
 
 } // namespace remote::session

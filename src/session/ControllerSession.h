@@ -85,6 +85,7 @@ public:
     const std::string &remoteQualityPreset() const noexcept { return remoteQualityPreset_; }
     int remoteDisplayCount() const noexcept { return remoteDisplayCount_; }
     int remoteSelectedDisplay() const noexcept { return remoteSelectedDisplay_; }
+    uint8_t remoteCursorShape() const noexcept { return remoteCursorShape_; }
     bool requestRemoteDisplay(int displayIndex);
 
     nlohmann::json statsJson() const;
@@ -126,6 +127,7 @@ private:
     int64_t lastClipboardCheckMs_ = 0;
     int64_t lastStatsCheckMs_ = 0;
     bool autoMutedForLoopback_ = false;
+    uint8_t remoteCursorShape_ = 0;
 };
 
 } // namespace remote::session

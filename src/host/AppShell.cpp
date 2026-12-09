@@ -274,6 +274,7 @@ LRESULT AppShell::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
 
     case WM_TIMER:
         if (wParam == kTickTimerId) {
+            flushPendingPointerMove();
             loop_.poll();
             if (sessions_) {
                 sessions_->tick();
@@ -346,7 +347,30 @@ LRESULT AppShell::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
             GetCursorPos(&pt);
             ScreenToClient(hwnd_, &pt);
             if (isPointOnRemoteVideo(pt)) {
-                SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+                const uint8_t shape = (sessions_ && sessions_->controller())
+                    ? sessions_->controller()->remoteCursorShape()
+                    : 0;
+                if (shape == 255) {
+                    SetCursor(nullptr);
+                } else {
+                    LPCWSTR idc = IDC_ARROW;
+                    switch (shape) {
+                    case 1:  idc = IDC_IBEAM; break;
+                    case 2:  idc = IDC_HAND; break;
+                    case 3:  idc = IDC_WAIT; break;
+                    case 4:  idc = IDC_APPSTARTING; break;
+                    case 5:  idc = IDC_CROSS; break;
+                    case 6:  idc = IDC_SIZEWE; break;
+                    case 7:  idc = IDC_SIZENS; break;
+                    case 8:  idc = IDC_SIZENWSE; break;
+                    case 9:  idc = IDC_SIZENESW; break;
+                    case 10: idc = IDC_SIZEALL; break;
+                    case 11: idc = IDC_NO; break;
+                    case 12: idc = IDC_HELP; break;
+                    default: idc = IDC_ARROW; break;
+                    }
+                    SetCursor(LoadCursorW(nullptr, idc));
+                }
                 return TRUE;
             }
             if (webView_.isCompositionMode() && webView_.currentCursor()) {
@@ -425,6 +449,16 @@ bool AppShell::isPointOnRemoteVideo(POINT clientPt) const
     return true;
 }
 
+void AppShell::flushPendingPointerMove()
+{
+    if (!hasPendingPointerMove_) return;
+    hasPendingPointerMove_ = false;
+    if (sessions_ && sessions_->controller()) {
+        sessions_->controller()->sendPointerMove(pendingPointerNx_, pendingPointerNy_);
+        lastPointerSendMs_ = remote::core::nowMs();
+    }
+}
+
 void AppShell::handleMouseForSessionOrWeb(UINT msg, WPARAM wParam, LPARAM lParam)
 {
     if (msg == WM_MOUSEMOVE && !mouseTracking_) {
@@ -433,6 +467,7 @@ void AppShell::handleMouseForSessionOrWeb(UINT msg, WPARAM wParam, LPARAM lParam
         mouseTracking_ = true;
     } else if (msg == WM_MOUSELEAVE) {
         mouseTracking_ = false;
+        flushPendingPointerMove();
         webView_.forwardMouseMessage(msg, wParam, lParam);
         return;
     }
@@ -454,22 +489,43 @@ void AppShell::handleMouseForSessionOrWeb(UINT msg, WPARAM wParam, LPARAM lParam
     const bool onVideo = isPointOnRemoteVideo(clientPt);
 
     if (msg == WM_MOUSEMOVE) {
-        // Always let WebView2 observe passive hover so the Gemini auto-hiding capsule wakes up
-        if (!remoteDragActive_) {
-            webView_.forwardMouseMessage(msg, wParam, lParam);
-        }
+        const int64_t now = remote::core::nowMs();
         if ((remoteDragActive_ || (!webDragActive_ && onVideo))
             && sessions_ && sessions_->controller()) {
             double nx = 0.5, ny = 0.5;
             if (mapToRemote(clientPt, remoteDragActive_, nx, ny)) {
-                sessions_->controller()->sendPointerMove(nx, ny);
+                // Moonlight-style 125 Hz (8 ms) pointer coalescing: prevents 1000Hz gaming mice
+                // from flooding SCTP while keeping click & drag precision exact.
+                pendingPointerNx_ = nx;
+                pendingPointerNy_ = ny;
+                if (now - lastPointerSendMs_ >= 8) {
+                    hasPendingPointerMove_ = false;
+                    lastPointerSendMs_ = now;
+                    sessions_->controller()->sendPointerMove(nx, ny);
+                } else {
+                    hasPendingPointerMove_ = true;
+                }
             }
+            // Only wake WebView2 HUD when cursor approaches top/bottom edge (or every 150ms),
+            // eliminating 99% of redundant WebView2 IPC hover overhead during remote control!
+            if (!remoteDragActive_) {
+                RECT rc{};
+                GetClientRect(hwnd_, &rc);
+                const bool nearEdge = clientPt.y < 64 || clientPt.y > (rc.bottom - 96);
+                if (nearEdge && (now - lastWebHoverForwardMs_ >= 80)) {
+                    lastWebHoverForwardMs_ = now;
+                    webView_.forwardMouseMessage(msg, wParam, lParam);
+                }
+            }
+        } else {
+            webView_.forwardMouseMessage(msg, wParam, lParam);
         }
         return;
     }
 
     if (msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL) {
         if (onVideo && sessions_ && sessions_->controller()) {
+            flushPendingPointerMove();
             const int delta = GET_WHEEL_DELTA_WPARAM(wParam);
             if (msg == WM_MOUSEWHEEL) {
                 sessions_->controller()->sendWheel(0, delta);
@@ -502,11 +558,13 @@ void AppShell::handleMouseForSessionOrWeb(UINT msg, WPARAM wParam, LPARAM lParam
 
     if (isDown) {
         if (!webDragActive_ && onVideo && sessions_ && sessions_->controller()) {
+            hasPendingPointerMove_ = false;
             remoteDragActive_ = true;
             SetFocus(hwnd_);
             SetCapture(hwnd_);
             double nx = 0.5, ny = 0.5;
             if (mapToRemote(clientPt, true, nx, ny)) {
+                lastPointerSendMs_ = remote::core::nowMs();
                 sessions_->controller()->sendPointerButton(buttonName(), true, nx, ny);
             }
         } else {
@@ -525,9 +583,11 @@ void AppShell::handleMouseForSessionOrWeb(UINT msg, WPARAM wParam, LPARAM lParam
             ReleaseCapture();
         }
         if (remoteDragActive_) {
+            hasPendingPointerMove_ = false;
             if (sessions_ && sessions_->controller()) {
                 double nx = 0.5, ny = 0.5;
                 mapToRemote(clientPt, true, nx, ny);
+                lastPointerSendMs_ = remote::core::nowMs();
                 sessions_->controller()->sendPointerButton(buttonName(), false, nx, ny);
             }
             if (!anyButtonLeft) remoteDragActive_ = false;

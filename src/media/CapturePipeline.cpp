@@ -99,7 +99,9 @@ bool CapturePipeline::switchLiveDisplay(int index, std::string &errorOut)
     }
 
     const auto src = mediaList_->GetSource(selectedDisplay_);
-    auto nextCapturer = desktopDevice_->CreateDesktopCapturer(src, true);
+    // Moonlight-style zero-latency cursor: do not bake host cursor into video stream;
+    // controller renders 0ms native hardware cursor with real-time synced cursor shapes.
+    auto nextCapturer = desktopDevice_->CreateDesktopCapturer(src, false);
     if (!nextCapturer) {
         errorOut = "切换显示器采集器失败";
         return false;
@@ -201,7 +203,8 @@ bool CapturePipeline::startAndAttach(
     }
 
     const auto src = mediaList_->GetSource(selectedDisplay_);
-    capturer_ = desktopDevice_->CreateDesktopCapturer(src, true);
+    // Moonlight-style zero-latency cursor: render 0ms local hardware cursor on controller
+    capturer_ = desktopDevice_->CreateDesktopCapturer(src, false);
     if (!capturer_) {
         errorOut = "创建桌面采集器失败";
         return false;

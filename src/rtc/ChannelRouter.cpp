@@ -172,6 +172,19 @@ bool ChannelRouter::sendRealtime(
     return sendEnvelope(Slot::Rt, type, payload);
 }
 
+bool ChannelRouter::sendRealtimeBinary(const uint8_t *data, size_t size)
+{
+    if (!data || size == 0 || size > kMaxRtMessageBytes) return false;
+    if (!rtChannel_ || rtChannel_->state() != libwebrtc::RTCDataChannelOpen) {
+        return false;
+    }
+    if (rtChannel_->buffered_amount() > kRtHighWatermark) {
+        return false;
+    }
+    rtChannel_->Send(data, static_cast<uint32_t>(size), true);
+    return true;
+}
+
 bool ChannelRouter::sendFileBinary(const uint8_t *data, size_t size)
 {
     if (!data || size == 0 || size > kMaxFilePacketBytes) return false;
@@ -253,6 +266,12 @@ void ChannelRouter::onSlotMessage(
     if (slot == Slot::Audio) {
         if (onAudioBinary_) {
             onAudioBinary_(bytes.data(), bytes.size());
+        }
+        return;
+    }
+    if (slot == Slot::Rt && binary) {
+        if (onRealtimeBinary_) {
+            onRealtimeBinary_(bytes.data(), bytes.size());
         }
         return;
     }

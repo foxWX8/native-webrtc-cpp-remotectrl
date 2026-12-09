@@ -49,6 +49,11 @@ ControllerSession::ControllerSession(
     router_.setAudioBinaryHandler([this](const uint8_t *data, size_t size) {
         audioPipeline_.handleIncomingSystemAudio(data, size);
     });
+    router_.setRealtimeBinaryHandler([this](const uint8_t *data, size_t size) {
+        if (data && size >= 2 && data[0] == 0xB3) {
+            remoteCursorShape_ = data[1];
+        }
+    });
 
     fileChannel_.setProgressCallback([this](const nlohmann::json &ev) {
         if (callbacks_.onFileProgress) {
@@ -180,11 +185,14 @@ bool ControllerSession::sendPointerMove(double nx, double ny)
     if (!router_.controlReady() || !remotePermissions_.input) {
         return false;
     }
-    return router_.sendRealtime("input.pointer_move", {
-        {"nx", nx},
-        {"ny", ny},
-        {"displayRevision", remoteDisplayRevision_}
-    });
+    // Moonlight-style 9-byte binary fast-path: [0xB1][float nx][float ny] (zero JSON overhead)
+    uint8_t pkt[9];
+    pkt[0] = 0xB1;
+    const float fx = static_cast<float>(nx);
+    const float fy = static_cast<float>(ny);
+    std::memcpy(pkt + 1, &fx, 4);
+    std::memcpy(pkt + 5, &fy, 4);
+    return router_.sendRealtimeBinary(pkt, sizeof(pkt));
 }
 
 bool ControllerSession::sendPointerButton(
@@ -207,11 +215,13 @@ bool ControllerSession::sendWheel(int dx, int dy)
     if (!router_.controlReady() || !remotePermissions_.input) {
         return false;
     }
-    return router_.sendRealtime("input.wheel", {
-        {"dx", dx},
-        {"dy", dy},
-        {"displayRevision", remoteDisplayRevision_}
-    });
+    uint8_t pkt[5];
+    pkt[0] = 0xB2;
+    const int16_t sdx = static_cast<int16_t>(std::clamp(dx, -32768, 32767));
+    const int16_t sdy = static_cast<int16_t>(std::clamp(dy, -32768, 32767));
+    std::memcpy(pkt + 1, &sdx, 2);
+    std::memcpy(pkt + 3, &sdy, 2);
+    return router_.sendRealtimeBinary(pkt, sizeof(pkt));
 }
 
 bool ControllerSession::sendKey(

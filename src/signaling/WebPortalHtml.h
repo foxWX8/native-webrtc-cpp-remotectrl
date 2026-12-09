@@ -570,6 +570,17 @@ html, body {
             }, 1000);
         };
         ctlCh.onmessage = ev => handleControlJson(ev.data);
+        rtCh.binaryType = 'arraybuffer';
+        const CURSOR_CSS = ['default','text','pointer','wait','progress','crosshair','ew-resize','ns-resize','nwse-resize','nesw-resize','move','not-allowed','help'];
+        rtCh.onmessage = ev => {
+            if (ev.data instanceof ArrayBuffer && ev.data.byteLength >= 2) {
+                const u8 = new Uint8Array(ev.data);
+                if (u8[0] === 0xB3) {
+                    const s = u8[1];
+                    $('remote-video').style.cursor = (s === 255) ? 'none' : (CURSOR_CSS[s] || 'default');
+                }
+            }
+        };
         fileCh.onmessage = ev => handleIncomingFilePacket(ev.data);
 
         const v = $('remote-video');
@@ -722,12 +733,33 @@ html, body {
 
     function bindVideoInput() {
         const v = $('remote-video');
+        let lastMoveTs = 0;
+        const sendBinMove = (nx, ny) => {
+            if (!rtCh || rtCh.readyState !== 'open' || rtCh.bufferedAmount > 262144) return;
+            const buf = new ArrayBuffer(9);
+            const dv = new DataView(buf);
+            dv.setUint8(0, 0xB1);
+            dv.setFloat32(1, nx, true);
+            dv.setFloat32(5, ny, true);
+            rtCh.send(buf);
+        };
+        const sendBinWheel = (dx, dy) => {
+            if (!rtCh || rtCh.readyState !== 'open' || rtCh.bufferedAmount > 262144) return;
+            const buf = new ArrayBuffer(5);
+            const dv = new DataView(buf);
+            dv.setUint8(0, 0xB2);
+            dv.setInt16(1, Math.max(-32768, Math.min(32767, dx)), true);
+            dv.setInt16(3, Math.max(-32768, Math.min(32767, dy)), true);
+            rtCh.send(buf);
+        };
         v.addEventListener('contextmenu', e => e.preventDefault());
         v.addEventListener('mousemove', e => {
-            wakeHud();
-            if (!inputAllowed) return;
+            const now = performance.now();
+            if (e.clientY > window.innerHeight - 96 || e.clientY < 64) wakeHud();
+            if (!inputAllowed || now - lastMoveTs < 8) return;
+            lastMoveTs = now;
             const pt = mapVideoNormalized(e.clientX, e.clientY);
-            if (pt) sendRt('input.pointer_move', { nx: pt.nx, ny: pt.ny, displayRevision: displayRev });
+            if (pt) sendBinMove(pt.nx, pt.ny);
         });
         const btnName = b => (b === 2 ? 'right' : (b === 1 ? 'middle' : 'left'));
         v.addEventListener('mousedown', e => {
@@ -757,7 +789,7 @@ html, body {
             e.preventDefault();
             const dy = e.deltaY === 0 ? 0 : (e.deltaY > 0 ? -120 : 120);
             const dx = e.deltaX === 0 ? 0 : (e.deltaX > 0 ? 120 : -120);
-            sendRt('input.wheel', { dx, dy, displayRevision: displayRev });
+            sendBinWheel(dx, dy);
         }, { passive: false });
 
         const onKey = (e, down) => {

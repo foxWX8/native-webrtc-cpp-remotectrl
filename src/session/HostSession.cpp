@@ -52,6 +52,9 @@ HostSession::HostSession(
     router_.setAudioBinaryHandler([this](const uint8_t *data, size_t size) {
         audioPipeline_.handleIncomingSystemAudio(data, size);
     });
+    router_.setRealtimeBinaryHandler([this](const uint8_t *data, size_t size) {
+        onRealtimeBinary(data, size);
+    });
 
     fileChannel_.setProgressCallback([this](const nlohmann::json &ev) {
         if (callbacks_.onFileProgress) {
@@ -149,6 +152,10 @@ void HostSession::tick()
 {
     fileChannel_.pumpOutgoing();
     const int64_t now = remote::core::nowMs();
+    if (now - lastCursorCheckMs_ >= 50) {
+        lastCursorCheckMs_ = now;
+        pollCursorShape();
+    }
     if (now - lastClipboardCheckMs_ >= 800) {
         lastClipboardCheckMs_ = now;
         pollClipboard();
@@ -312,6 +319,69 @@ void HostSession::sendControlReady()
                 capturePipeline_.requestFrameRefresh();
             }
         });
+    }
+}
+
+void HostSession::onRealtimeBinary(const uint8_t *data, size_t size)
+{
+    if (!data || size == 0 || !permissions_.input) return;
+    if (data[0] == 0xB1 && size >= 9) {
+        float nx = 0.5f, ny = 0.5f;
+        std::memcpy(&nx, data + 1, 4);
+        std::memcpy(&ny, data + 5, 4);
+        inputInjector_.pointerMove(static_cast<double>(nx), static_cast<double>(ny));
+    } else if (data[0] == 0xB2 && size >= 5) {
+        int16_t dx = 0, dy = 0;
+        std::memcpy(&dx, data + 1, 2);
+        std::memcpy(&dy, data + 3, 2);
+        inputInjector_.wheel(static_cast<int>(dx), static_cast<int>(dy));
+    }
+}
+
+void HostSession::pollCursorShape()
+{
+    if (!router_.controlReady()) return;
+    uint8_t shape = 0; // default arrow
+#ifdef _WIN32
+    CURSORINFO ci{};
+    ci.cbSize = sizeof(ci);
+    if (GetCursorInfo(&ci)) {
+        if ((ci.flags & CURSOR_SHOWING) == 0) {
+            shape = 255; // hidden (e.g. 3D game or fullscreen video)
+        } else if (ci.hCursor) {
+            static const HCURSOR hArrow = LoadCursorW(nullptr, IDC_ARROW);
+            static const HCURSOR hIbeam = LoadCursorW(nullptr, IDC_IBEAM);
+            static const HCURSOR hHand = LoadCursorW(nullptr, IDC_HAND);
+            static const HCURSOR hWait = LoadCursorW(nullptr, IDC_WAIT);
+            static const HCURSOR hAppStart = LoadCursorW(nullptr, IDC_APPSTARTING);
+            static const HCURSOR hCross = LoadCursorW(nullptr, IDC_CROSS);
+            static const HCURSOR hSizeWE = LoadCursorW(nullptr, IDC_SIZEWE);
+            static const HCURSOR hSizeNS = LoadCursorW(nullptr, IDC_SIZENS);
+            static const HCURSOR hSizeNWSE = LoadCursorW(nullptr, IDC_SIZENWSE);
+            static const HCURSOR hSizeNESW = LoadCursorW(nullptr, IDC_SIZENESW);
+            static const HCURSOR hSizeAll = LoadCursorW(nullptr, IDC_SIZEALL);
+            static const HCURSOR hNo = LoadCursorW(nullptr, IDC_NO);
+            static const HCURSOR hHelp = LoadCursorW(nullptr, IDC_HELP);
+            if (ci.hCursor == hIbeam) shape = 1;
+            else if (ci.hCursor == hHand) shape = 2;
+            else if (ci.hCursor == hWait) shape = 3;
+            else if (ci.hCursor == hAppStart) shape = 4;
+            else if (ci.hCursor == hCross) shape = 5;
+            else if (ci.hCursor == hSizeWE) shape = 6;
+            else if (ci.hCursor == hSizeNS) shape = 7;
+            else if (ci.hCursor == hSizeNWSE) shape = 8;
+            else if (ci.hCursor == hSizeNESW) shape = 9;
+            else if (ci.hCursor == hSizeAll) shape = 10;
+            else if (ci.hCursor == hNo) shape = 11;
+            else if (ci.hCursor == hHelp) shape = 12;
+            else if (ci.hCursor == hArrow) shape = 0;
+        }
+    }
+#endif
+    if (shape != lastCursorShape_) {
+        lastCursorShape_ = shape;
+        const uint8_t pkt[2] = {0xB3, shape};
+        router_.sendRealtimeBinary(pkt, sizeof(pkt));
     }
 }
 
